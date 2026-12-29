@@ -6,6 +6,7 @@ import {
 	type JinjaMacroParam,
 	compileJinjaAstToAot,
 } from "./codegen";
+import { resolveTemplateComposition } from "./composition";
 import { createNamespace } from "./scope";
 
 export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
@@ -1251,14 +1252,19 @@ export async function resolveTemplateIncludes(
 	templateDir: string,
 	depth = 0,
 ): Promise<string> {
-	if (depth >= MAX_INCLUDE_DEPTH || !template.includes("include")) {
+	if (depth >= MAX_INCLUDE_DEPTH) {
 		return template;
+	}
+
+	let result = await resolveTemplateComposition(template, templateDir, depth);
+	if (!result.includes("include")) {
+		return result;
 	}
 
 	const matches: Array<{ index: number; length: number; path: string }> = [];
 	const re = new RegExp(INCLUDE_TAG_RE.source, "g");
 	for (;;) {
-		const match = re.exec(template);
+		const match = re.exec(result);
 		if (match === null) break;
 		const includePath = match[1];
 		if (includePath === undefined || includePath.length === 0) continue;
@@ -1269,9 +1275,8 @@ export async function resolveTemplateIncludes(
 		});
 	}
 
-	if (matches.length === 0) return template;
+	if (matches.length === 0) return result;
 
-	let result = template;
 	for (let i = matches.length - 1; i >= 0; i--) {
 		const current = matches[i];
 		if (current === undefined) continue;
