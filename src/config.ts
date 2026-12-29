@@ -312,70 +312,90 @@ const envSecurityConfig = (): Pick<
  * Returns a configuration object populated from environment variables,
  * falling back to DEFAULT_CONFIG values where necessary.
  */
-export const getEnvConfig = (): ShotputConfig => ({
-	debug: process.env["DEBUG"] === "true",
-	debugFile: process.env["DEBUG_FILE"] ?? DEFAULT_CONFIG.debugFile,
-	template: process.env["TEMPLATE"] ?? DEFAULT_CONFIG.template,
-	templateDir: process.env["TEMPLATE_DIR"] ?? DEFAULT_CONFIG.templateDir,
-	templateFile: process.env["TEMPLATE_PATH"] ?? DEFAULT_CONFIG.templateFile,
-	responseDir: process.env["RESPONSE_DIR"] ?? DEFAULT_CONFIG.responseDir,
-	maxPromptLength: parseIntEnv(
-		"MAX_PROMPT_LENGTH",
-		DEFAULT_CONFIG.maxPromptLength,
-	),
-	maxBucketFiles: parseIntEnv(
-		"MAX_BUCKET_FILES",
-		DEFAULT_CONFIG.maxBucketFiles,
-	),
-	httpTimeout: parseIntEnv("HTTP_TIMEOUT", DEFAULT_CONFIG.httpTimeout),
-	httpStreamThresholdBytes: parseIntEnv(
-		"HTTP_STREAM_THRESHOLD_BYTES",
-		DEFAULT_CONFIG.httpStreamThresholdBytes,
-	),
-	maxConcurrency: parseIntEnv("MAX_CONCURRENCY", DEFAULT_CONFIG.maxConcurrency),
-	maxRetries: parseIntEnv("MAX_RETRIES", DEFAULT_CONFIG.maxRetries),
-	retryDelay: parseIntEnv("RETRY_DELAY", DEFAULT_CONFIG.retryDelay),
-	retryBackoffMultiplier: parseFloatEnv(
-		"RETRY_BACKOFF_MULTIPLIER",
-		DEFAULT_CONFIG.retryBackoffMultiplier,
-	),
-	enableContentLengthPlanning: parseEnableContentLengthPlanning(),
-	...envSecurityConfig(),
-	skillsDir: process.env["SKILLS_DIR"] ?? DEFAULT_CONFIG.skillsDir,
-	allowRemoteSkills: parseBooleanEnv(
-		"ALLOW_REMOTE_SKILLS",
-		DEFAULT_CONFIG.allowRemoteSkills,
-	),
-	allowedSkillSources: parseCsvEnv(
-		"ALLOWED_SKILL_SOURCES",
-		DEFAULT_CONFIG.allowedSkillSources,
-	),
-	...envS3Config(),
-	maxNestingDepth: parseIntEnv(
-		"MAX_NESTING_DEPTH",
-		DEFAULT_CONFIG.maxNestingDepth,
-	),
-	context: DEFAULT_CONFIG.context,
-	expressionEngine: parseExpressionEngineEnv(),
-	outputMode: parseOutputModeEnv(),
-	sectionBudgets: parseJsonEnv(
-		"SECTION_BUDGETS",
-		DEFAULT_CONFIG.sectionBudgets,
-	),
-	sectionRoles: parseJsonEnv("SECTION_ROLES", DEFAULT_CONFIG.sectionRoles),
-	commandsDir: process.env["COMMANDS_DIR"] ?? DEFAULT_CONFIG.commandsDir,
-	parseOkf: parseBooleanEnv("PARSE_OKF", DEFAULT_CONFIG.parseOkf ?? false),
-	parseSubagentFrontmatter:
-		process.env["PARSE_SUBAGENT_FRONTMATTER"] === "true",
-	subagentsDir: process.env["SUBAGENTS_DIR"] ?? DEFAULT_CONFIG.subagentsDir,
-	redis: firstEnv("REDIS_URL", "VALKEY_URL") ?? DEFAULT_CONFIG.redis,
-	sqlite: parseBooleanEnv("SQLITE_ENABLED", DEFAULT_CONFIG.sqlite ?? false),
-	templateSyntax: parseTemplateSyntaxEnv(),
-	jinjaAutoescape: parseBooleanEnv(
-		"JINJA_AUTOESCAPE",
-		DEFAULT_CONFIG.jinjaAutoescape ?? false,
-	),
-});
+export const getEnvConfig = (): ShotputConfig => {
+	const security = envSecurityConfig();
+	const s3 = envS3Config();
+	return {
+		debug: process.env["DEBUG"] === "true",
+		debugFile: process.env["DEBUG_FILE"] ?? DEFAULT_CONFIG.debugFile,
+		template: process.env["TEMPLATE"] ?? DEFAULT_CONFIG.template,
+		templateDir: process.env["TEMPLATE_DIR"] ?? DEFAULT_CONFIG.templateDir,
+		templateFile: process.env["TEMPLATE_PATH"] ?? DEFAULT_CONFIG.templateFile,
+		responseDir: process.env["RESPONSE_DIR"] ?? DEFAULT_CONFIG.responseDir,
+		maxPromptLength: parseIntEnv(
+			"MAX_PROMPT_LENGTH",
+			DEFAULT_CONFIG.maxPromptLength,
+		),
+		maxBucketFiles: parseIntEnv(
+			"MAX_BUCKET_FILES",
+			DEFAULT_CONFIG.maxBucketFiles,
+		),
+		httpTimeout: parseIntEnv("HTTP_TIMEOUT", DEFAULT_CONFIG.httpTimeout),
+		httpStreamThresholdBytes: parseIntEnv(
+			"HTTP_STREAM_THRESHOLD_BYTES",
+			DEFAULT_CONFIG.httpStreamThresholdBytes,
+		),
+		maxConcurrency: parseIntEnv(
+			"MAX_CONCURRENCY",
+			DEFAULT_CONFIG.maxConcurrency,
+		),
+		maxRetries: parseIntEnv("MAX_RETRIES", DEFAULT_CONFIG.maxRetries),
+		retryDelay: parseIntEnv("RETRY_DELAY", DEFAULT_CONFIG.retryDelay),
+		retryBackoffMultiplier: parseFloatEnv(
+			"RETRY_BACKOFF_MULTIPLIER",
+			DEFAULT_CONFIG.retryBackoffMultiplier,
+		),
+		enableContentLengthPlanning: parseEnableContentLengthPlanning(),
+		allowedBasePaths: security.allowedBasePaths,
+		allowedDomains: security.allowedDomains,
+		allowHttp: security.allowHttp,
+		allowFunctions: security.allowFunctions,
+		allowShell: security.allowShell,
+		shellTimeoutMs: security.shellTimeoutMs,
+		allowedFunctionPaths: security.allowedFunctionPaths,
+		skillsDir: process.env["SKILLS_DIR"] ?? DEFAULT_CONFIG.skillsDir,
+		allowRemoteSkills: parseBooleanEnv(
+			"ALLOW_REMOTE_SKILLS",
+			DEFAULT_CONFIG.allowRemoteSkills,
+		),
+		allowedSkillSources: parseCsvEnv(
+			"ALLOWED_SKILL_SOURCES",
+			DEFAULT_CONFIG.allowedSkillSources,
+		),
+		awsS3Url: s3.awsS3Url,
+		cloudflareR2Url: s3.cloudflareR2Url,
+		s3AccessKeyId: s3.s3AccessKeyId,
+		s3SecretAccessKey: s3.s3SecretAccessKey,
+		s3SessionToken: s3.s3SessionToken,
+		s3Region: s3.s3Region,
+		s3Bucket: s3.s3Bucket,
+		s3VirtualHostedStyle: s3.s3VirtualHostedStyle,
+		maxNestingDepth: parseIntEnv(
+			"MAX_NESTING_DEPTH",
+			DEFAULT_CONFIG.maxNestingDepth,
+		),
+		context: DEFAULT_CONFIG.context,
+		expressionEngine: parseExpressionEngineEnv(),
+		outputMode: parseOutputModeEnv(),
+		sectionBudgets: parseJsonEnv(
+			"SECTION_BUDGETS",
+			DEFAULT_CONFIG.sectionBudgets,
+		),
+		sectionRoles: parseJsonEnv("SECTION_ROLES", DEFAULT_CONFIG.sectionRoles),
+		commandsDir: process.env["COMMANDS_DIR"] ?? DEFAULT_CONFIG.commandsDir,
+		parseOkf: parseBooleanEnv("PARSE_OKF", DEFAULT_CONFIG.parseOkf ?? false),
+		parseSubagentFrontmatter:
+			process.env["PARSE_SUBAGENT_FRONTMATTER"] === "true",
+		subagentsDir: process.env["SUBAGENTS_DIR"] ?? DEFAULT_CONFIG.subagentsDir,
+		redis: firstEnv("REDIS_URL", "VALKEY_URL") ?? DEFAULT_CONFIG.redis,
+		sqlite: parseBooleanEnv("SQLITE_ENABLED", DEFAULT_CONFIG.sqlite ?? false),
+		templateSyntax: parseTemplateSyntaxEnv(),
+		jinjaAutoescape: parseBooleanEnv(
+			"JINJA_AUTOESCAPE",
+			DEFAULT_CONFIG.jinjaAutoescape ?? false,
+		),
+	};
+};
 
 /**
  * Creates a new configuration object by merging environment variables and optional overrides.
