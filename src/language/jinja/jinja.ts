@@ -6,7 +6,7 @@ import {
 	type JinjaMacroParam,
 	compileJinjaAstToAot,
 } from "./codegen";
-import { createNamespace } from "./scope";
+import { createNamespace, isBlockedProp, makeLoopContext } from "./scope";
 
 export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
 
@@ -311,24 +311,92 @@ function compileSimpleExpr(expr: string): CompiledExpr | null {
 	return null;
 }
 
-function toJsExpr(expr: string): string {
-	if (
-		!expr.includes(" and ") &&
-		!expr.includes(" or ") &&
-		!expr.includes(" not ") &&
-		!expr.includes(" none") &&
-		!expr.includes(" true") &&
-		!expr.includes(" false")
-	) {
-		return expr;
+const KEYWORD_MAP: Record<string, string> = {
+	and: "&&",
+	or: "||",
+	not: "!",
+	none: "null",
+	None: "null",
+	True: "true",
+	False: "false",
+	true: "true",
+	false: "false",
+};
+
+function isWordStart(ch: number): boolean {
+	return (
+		(ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36
+	);
+}
+
+function isWordPart(ch: number): boolean {
+	return isWordStart(ch) || (ch >= 48 && ch <= 57);
+}
+
+function skipQuotedSpan(expr: string, start: number): number {
+	const quote = expr.charCodeAt(start);
+	let i = start + 1;
+	while (i < expr.length) {
+		const c = expr.charCodeAt(i);
+		if (c === 92) {
+			i += 2;
+			continue;
+		}
+		if (c === quote) return i + 1;
+		i++;
 	}
-	return expr
-		.replace(/\band\b/g, "&&")
-		.replace(/\bor\b/g, "||")
-		.replace(/\bnot\b/g, "!")
-		.replace(/\bnone\b/g, "null")
-		.replace(/\btrue\b/g, "true")
-		.replace(/\bfalse\b/g, "false");
+	return expr.length;
+}
+
+function isPropertyOrObjectKey(
+	expr: string,
+	start: number,
+	end: number,
+): boolean {
+	let prevIdx = start - 1;
+	while (prevIdx >= 0 && expr.charCodeAt(prevIdx) <= 32) prevIdx--;
+	if (prevIdx >= 0 && expr.charCodeAt(prevIdx) === 46) return true;
+
+	let nextIdx = end;
+	while (nextIdx < expr.length && expr.charCodeAt(nextIdx) <= 32) nextIdx++;
+	return (
+		nextIdx < expr.length &&
+		expr.charCodeAt(nextIdx) === 58 &&
+		prevIdx >= 0 &&
+		(expr.charCodeAt(prevIdx) === 123 || expr.charCodeAt(prevIdx) === 44)
+	);
+}
+
+function toJsExpr(expr: string): string {
+	let out = "";
+	let i = 0;
+	let lastEmit = 0;
+	const len = expr.length;
+
+	while (i < len) {
+		const ch = expr.charCodeAt(i);
+		if (ch === 34 || ch === 39 || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+			continue;
+		}
+		if (!isWordStart(ch)) {
+			i++;
+			continue;
+		}
+		const start = i;
+		i++;
+		while (i < len && isWordPart(expr.charCodeAt(i))) i++;
+		const replacement = KEYWORD_MAP[expr.slice(start, i)];
+		if (replacement === undefined || isPropertyOrObjectKey(expr, start, i)) {
+			continue;
+		}
+		out += expr.slice(lastEmit, start);
+		out += replacement;
+		lastEmit = i;
+	}
+
+	if (lastEmit === 0) return expr;
+	return out + expr.slice(lastEmit);
 }
 
 function parseCall(part: string): { name: string; args: string[] } {
@@ -1043,37 +1111,169 @@ function parseMacroSignature(payload: string): {
 	return { name, params };
 }
 
-function renderNodes(
-	nodes: Node[],
+interface RenderControl {
+	signal: "none" | "break" | "continue";
+	caller?: (...args: unknown[]) => string;
+}
+
+function bindLoopTargets(
+	scope: ExprScope,
+	targets: string[],
+	item: unknown,
+): void {
+	if (targets.length <= 1) {
+		const key = targets[0];
+		if (key !== undefined) scope[key] = item;
+		return;
+	}
+	const tuple = Array.isArray(item) ? item : [item];
+	for (const [idx, key] of targets.entries()) {
+		scope[key] = tuple[idx];
+	}
+}
+
+function applyNodeFilters(
+	initial: unknown,
+	filters: Array<{ name: string; args: string[] }>,
 	scope: ExprScope,
 	getExpr: (expr: string) => CompiledExpr,
+): unknown {
+	let val = initial;
+	for (const f of filters) {
+		const args = f.args.map((a) => getExpr(a)(scope));
+		val = applyFilter(f.name, val, args);
+	}
+	return val;
+}
+
+function renderForNode(
+	node: Extract<Node, { kind: "for" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
 ): string {
+	const rawIterable = toArray(getExpr(node.iterableExpr)(scope));
+	const iterable =
+		node.filterExpr !== undefined
+			? rawIterable.filter((item) => {
+					const filterScope = Object.create(scope) as ExprScope;
+					bindLoopTargets(filterScope, node.targets, item);
+					return isTruthy(getExpr(node.filterExpr as string)(filterScope));
+				})
+			: rawIterable;
+	if (iterable.length === 0) {
+		return renderNodes(node.elseBody, Object.create(scope), getExpr, ctrl);
+	}
 	let out = "";
-	for (const node of nodes) {
-		if (node.kind === "text") {
-			out += node.value;
-			continue;
+	for (let idx = 0; idx < iterable.length; idx++) {
+		const child = Object.create(scope) as ExprScope;
+		bindLoopTargets(child, node.targets, iterable[idx]);
+		child["loop"] = makeLoopContext(iterable, idx, 1);
+		const loopCtrl: RenderControl = { signal: "none", caller: ctrl.caller };
+		out += renderNodes(node.body, child, getExpr, loopCtrl);
+		if (loopCtrl.signal === "break") break;
+	}
+	return out;
+}
+
+function renderCallNode(
+	node: Extract<Node, { kind: "call" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): string {
+	const prevCaller = ctrl.caller;
+	ctrl.caller = (...args: unknown[]) => {
+		const child = Object.create(scope) as ExprScope;
+		for (const [idx, paramName] of node.callerParams.entries()) {
+			child[paramName] = args[idx];
 		}
-		if (node.kind === "output") {
+		return renderNodes(node.body, child, getExpr, {
+			signal: "none",
+			caller: prevCaller,
+		});
+	};
+	try {
+		const val = getExpr(node.calleeExpr)(scope);
+		return val == null ? "" : String(val);
+	} finally {
+		ctrl.caller = prevCaller;
+	}
+}
+
+function renderIfNode(
+	node: Extract<Node, { kind: "if" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): string {
+	for (const branch of node.branches) {
+		if (isTruthy(getExpr(branch.cond)(scope))) {
+			return renderNodes(branch.body, scope, getExpr, ctrl);
+		}
+	}
+	return renderNodes(node.elseBody, scope, getExpr, ctrl);
+}
+
+function renderSingleNode(
+	node: Node,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): string {
+	switch (node.kind) {
+		case "text":
+			return node.value;
+		case "output": {
 			const val = getExpr(node.expr)(scope);
-			out += val == null ? "" : String(val);
-			continue;
+			return val == null ? "" : String(val);
 		}
-		if (node.kind === "set") {
+		case "set":
 			scope[node.name] = getExpr(node.expr)(scope);
-			continue;
+			return "";
+		case "setAttr": {
+			if (!isBlockedProp(node.prop)) {
+				const target = getExpr(node.target)(scope);
+				if (target != null && typeof target === "object") {
+					(target as Record<string, unknown>)[node.prop] = getExpr(node.expr)(
+						scope,
+					);
+				}
+			}
+			return "";
 		}
-		if (node.kind === "with") {
+		case "setBlock": {
+			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
+				signal: "none",
+				caller: ctrl.caller,
+			});
+			scope[node.name] = applyNodeFilters(
+				rendered,
+				node.filters,
+				scope,
+				getExpr,
+			);
+			return "";
+		}
+		case "filter": {
+			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
+				signal: "none",
+				caller: ctrl.caller,
+			});
+			const val = applyNodeFilters(rendered, node.filters, scope, getExpr);
+			return val == null ? "" : String(val);
+		}
+		case "with": {
 			const child = Object.create(scope) as ExprScope;
 			for (const assignment of node.assignments) {
 				child[assignment.name] = getExpr(assignment.expr)(child);
 			}
-			out += renderNodes(node.body, child, getExpr);
-			continue;
+			return renderNodes(node.body, child, getExpr, ctrl);
 		}
-		if (node.kind === "macro") {
+		case "macro":
 			scope[node.name] = (...args: unknown[]) => {
 				const child = Object.create(scope) as ExprScope;
+				child["caller"] = ctrl.caller;
 				for (const [idx, param] of node.params.entries()) {
 					child[param.name] =
 						args[idx] !== undefined
@@ -1082,44 +1282,37 @@ function renderNodes(
 								? getExpr(param.defaultExpr)(child)
 								: undefined;
 				}
-				return renderNodes(node.body, child, getExpr);
+				return renderNodes(node.body, child, getExpr, {
+					signal: "none",
+					caller: ctrl.caller,
+				});
 			};
-			continue;
-		}
-		if (node.kind === "if") {
-			let rendered = false;
-			for (const branch of node.branches) {
-				if (isTruthy(getExpr(branch.cond)(scope))) {
-					out += renderNodes(branch.body, Object.create(scope), getExpr);
-					rendered = true;
-					break;
-				}
-			}
-			if (!rendered) {
-				out += renderNodes(node.elseBody, Object.create(scope), getExpr);
-			}
-			continue;
-		}
-		if (node.kind === "for") {
-			const iterable = toArray(getExpr(node.iterableExpr)(scope));
-			if (iterable.length === 0) {
-				out += renderNodes(node.elseBody, Object.create(scope), getExpr);
-				continue;
-			}
-			for (const item of iterable) {
-				const child = Object.create(scope) as ExprScope;
-				if (node.targets.length <= 1) {
-					const key = node.targets[0];
-					if (key !== undefined) child[key] = item;
-				} else {
-					const tuple = Array.isArray(item) ? item : [item];
-					for (const [idx, key] of node.targets.entries()) {
-						child[key] = tuple[idx];
-					}
-				}
-				out += renderNodes(node.body, child, getExpr);
-			}
-		}
+			return "";
+		case "call":
+			return renderCallNode(node, scope, getExpr, ctrl);
+		case "if":
+			return renderIfNode(node, scope, getExpr, ctrl);
+		case "for":
+			return renderForNode(node, scope, getExpr, ctrl);
+		case "break":
+			ctrl.signal = "break";
+			return "";
+		case "continue":
+			ctrl.signal = "continue";
+			return "";
+	}
+}
+
+function renderNodes(
+	nodes: Node[],
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl = { signal: "none" },
+): string {
+	let out = "";
+	for (const node of nodes) {
+		if (ctrl.signal !== "none") break;
+		out += renderSingleNode(node, scope, getExpr, ctrl);
 	}
 	return out;
 }
@@ -1132,7 +1325,7 @@ function rewriteNamespaceExpr(trimmed: string): string | null {
 	const nsMatch = trimmed.match(NAMESPACE_CALL_RE);
 	if (nsMatch === null) return null;
 	const inner = (nsMatch[1] ?? "").trim();
-	if (inner.length === 0) return "namespace()";
+	if (inner.length === 0) return "__namespace()";
 	const entries = splitTopLevel(inner, ",")
 		.map((part) => part.trim())
 		.filter(Boolean);
@@ -1144,7 +1337,7 @@ function rewriteNamespaceExpr(trimmed: string): string | null {
 		const val = aotExpr(entry.slice(eq + 1).trim());
 		pairs.push(`${JSON.stringify(key)}:${val}`);
 	}
-	return `namespace({${pairs.join(",")}})`;
+	return `__namespace({${pairs.join(",")}})`;
 }
 
 function aotExpr(expr: string): string {

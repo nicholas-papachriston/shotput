@@ -1,7 +1,10 @@
 import {
 	createNamespace,
+	isBlockedProp,
 	makeLoopContext,
 	rewriteIdentifiersForScope,
+	safePropGet,
+	safeScopeGet,
 } from "./scope";
 
 export interface JinjaMacroParam {
@@ -68,8 +71,10 @@ export interface CodegenHelpers {
 
 interface EmitCtx {
 	parts: string[];
-	locals: Set<string>;
-	declaredInBlock: Set<string>;
+	/** Map from Jinja variable name -> unique JS variable identifier in scope. */
+	locals: Map<string, string>;
+	/** Jinja variable names already hoisted/declared in the current Jinja scope. */
+	scopeOwned: Set<string>;
 	loopDepth: number;
 	varCounter: number;
 	helpers: CodegenHelpers;
@@ -79,24 +84,28 @@ function nextVar(ctx: EmitCtx): string {
 	return `__v${ctx.varCounter++}`;
 }
 
+const VALID_IDENT_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
+
+function assertValidIdent(name: string): void {
+	if (!VALID_IDENT_RE.test(name)) {
+		throw new Error(`Invalid Jinja identifier: ${name}`);
+	}
+}
+
+function nextLocal(ctx: EmitCtx): string {
+	return `__l${ctx.varCounter++}`;
+}
+
 function emitExpr(expr: string, ctx: EmitCtx): string {
 	const rawJs = ctx.helpers.compileExprToJs(expr);
 	return rewriteIdentifiersForScope(rawJs, ctx.locals);
 }
 
-function childCtx(ctx: EmitCtx, extraLocals?: string[]): EmitCtx {
-	const locals = new Set(ctx.locals);
-	const declaredInBlock = new Set<string>();
-	if (extraLocals !== undefined) {
-		for (const name of extraLocals) {
-			locals.add(name);
-			declaredInBlock.add(name);
-		}
-	}
+function childCtx(ctx: EmitCtx): EmitCtx {
 	return {
 		parts: ctx.parts,
-		locals,
-		declaredInBlock,
+		locals: new Map(ctx.locals),
+		scopeOwned: new Set<string>(),
 		loopDepth: ctx.loopDepth,
 		varCounter: ctx.varCounter,
 		helpers: ctx.helpers,
@@ -105,6 +114,65 @@ function childCtx(ctx: EmitCtx, extraLocals?: string[]): EmitCtx {
 
 function syncCounter(parent: EmitCtx, child: EmitCtx): void {
 	parent.varCounter = child.varCounter;
+}
+
+/**
+ * Collect all Jinja variable names assigned (`set`, `setBlock`, `macro`) in
+ * the current Jinja scope — recursing into `if`/`elif`/`else` (which do NOT
+ * create a new scope in Jinja2) and stopping at scope-creating blocks (`for`,
+ * `with`, `macro`, `call`, `setBlock`, `filter`).
+ */
+function collectScopeAssignedNames(
+	nodes: JinjaAstNode[],
+	out: Set<string>,
+): void {
+	for (const node of nodes) {
+		switch (node.kind) {
+			case "set":
+			case "setBlock":
+			case "macro":
+				out.add(node.name);
+				break;
+			case "if":
+				for (const branch of node.branches) {
+					collectScopeAssignedNames(branch.body, out);
+				}
+				collectScopeAssignedNames(node.elseBody, out);
+				break;
+			default:
+				break;
+		}
+	}
+}
+
+/**
+ * Pre-declare every variable assigned in this Jinja scope (including inside
+ * `if`/`elif`/`else` branches), initialized from its outer value (parent local
+ * or `__get(__scope, name)`). This prevents both JS block-scoping bugs in `if`
+ * and JS TDZ errors in `{% set y = y + 1 %}` inside `for`/`with`.
+ */
+function hoistScopeVars(nodes: JinjaAstNode[], ctx: EmitCtx): void {
+	const assigned = new Set<string>();
+	collectScopeAssignedNames(nodes, assigned);
+	for (const name of assigned) {
+		assertValidIdent(name);
+		if (ctx.scopeOwned.has(name)) continue;
+		const outerVar = ctx.locals.get(name);
+		const initExpr =
+			outerVar !== undefined
+				? outerVar
+				: `__get(__scope,${JSON.stringify(name)})`;
+		const jsVar = nextLocal(ctx);
+		ctx.parts.push(`let ${jsVar}=${initExpr};`);
+		ctx.locals.set(name, jsVar);
+		ctx.scopeOwned.add(name);
+	}
+}
+
+function filtersReferenceLoop(
+	filters: Array<{ name: string; args: string[] }>,
+): boolean {
+	return filters.some((f) => f.args.some((a) => a.includes("loop")));
 }
 
 function nodeReferencesLoop(node: JinjaAstNode): boolean {
@@ -127,10 +195,17 @@ function nodeReferencesLoop(node: JinjaAstNode): boolean {
 				nodesReferenceLoop(node.elseBody)
 			);
 		case "with":
+			return (
+				node.assignments.some((a) => a.expr.includes("loop")) ||
+				nodesReferenceLoop(node.body)
+			);
 		case "setBlock":
 		case "filter":
+			return (
+				filtersReferenceLoop(node.filters) || nodesReferenceLoop(node.body)
+			);
 		case "call":
-			return nodesReferenceLoop(node.body);
+			return node.calleeExpr.includes("loop") || nodesReferenceLoop(node.body);
 		default:
 			return false;
 	}
@@ -156,18 +231,25 @@ function emitFilterChain(
 	return code;
 }
 
+function bindScopeVar(name: string, rhsExpr: string, ctx: EmitCtx): void {
+	assertValidIdent(name);
+	const existing = ctx.locals.get(name);
+	if (existing !== undefined && ctx.scopeOwned.has(name)) {
+		ctx.parts.push(`${existing}=(${rhsExpr});`);
+	} else {
+		const jsVar = nextLocal(ctx);
+		ctx.parts.push(`let ${jsVar}=(${rhsExpr});`);
+		ctx.locals.set(name, jsVar);
+		ctx.scopeOwned.add(name);
+	}
+}
+
 function emitSetNode(
 	node: Extract<JinjaAstNode, { kind: "set" }>,
 	ctx: EmitCtx,
 ): void {
 	const rhs = emitExpr(node.expr, ctx);
-	if (ctx.declaredInBlock.has(node.name)) {
-		ctx.parts.push(`${node.name}=(${rhs});`);
-	} else {
-		ctx.locals.add(node.name);
-		ctx.declaredInBlock.add(node.name);
-		ctx.parts.push(`let ${node.name}=(${rhs});`);
-	}
+	bindScopeVar(node.name, rhs, ctx);
 }
 
 function emitSetBlockNode(
@@ -177,6 +259,7 @@ function emitSetBlockNode(
 	const savedOut = nextVar(ctx);
 	ctx.parts.push(`const ${savedOut}=__out;__out='';`);
 	const inner = childCtx(ctx);
+	hoistScopeVars(node.body, inner);
 	emitNodes(node.body, inner);
 	syncCounter(ctx, inner);
 	const valVar = nextVar(ctx);
@@ -185,12 +268,38 @@ function emitSetBlockNode(
 			? emitFilterChain("__out", node.filters, ctx)
 			: "__out";
 	ctx.parts.push(`const ${valVar}=${filtered};__out=${savedOut};`);
-	if (ctx.declaredInBlock.has(node.name)) {
-		ctx.parts.push(`${node.name}=${valVar};`);
-	} else {
-		ctx.locals.add(node.name);
-		ctx.declaredInBlock.add(node.name);
-		ctx.parts.push(`let ${node.name}=${valVar};`);
+	bindScopeVar(node.name, valVar, ctx);
+}
+
+function emitTargetBindings(
+	targets: string[],
+	itemExpr: string,
+	parts: string[],
+	ctx: EmitCtx,
+): void {
+	if (targets.length <= 1) {
+		const key = targets[0];
+		if (key !== undefined) {
+			assertValidIdent(key);
+			const jsVar = nextLocal(ctx);
+			parts.push(`let ${jsVar}=${itemExpr};`);
+			ctx.locals.set(key, jsVar);
+			ctx.scopeOwned.add(key);
+		}
+		return;
+	}
+	const tupleVar = nextVar(ctx);
+	parts.push(
+		`const ${tupleVar}=Array.isArray(${itemExpr})?${itemExpr}:[${itemExpr}];`,
+	);
+	for (let ti = 0; ti < targets.length; ti++) {
+		const key = targets[ti];
+		if (key === undefined) continue;
+		assertValidIdent(key);
+		const jsVar = nextLocal(ctx);
+		parts.push(`let ${jsVar}=${tupleVar}[${ti}];`);
+		ctx.locals.set(key, jsVar);
+		ctx.scopeOwned.add(key);
 	}
 }
 
@@ -208,11 +317,11 @@ function emitForNode(
 	);
 	if (node.filterExpr !== undefined) {
 		const itemVar = nextVar(ctx);
-		const filterCtx = childCtx(ctx, node.targets);
+		const filterCtx = childCtx(ctx);
 		const filterParts: string[] = [];
 		emitTargetBindings(node.targets, itemVar, filterParts, filterCtx);
-		syncCounter(ctx, filterCtx);
 		const condJs = emitExpr(node.filterExpr, filterCtx);
+		syncCounter(ctx, filterCtx);
 		ctx.parts.push(
 			`const ${iterVar}=[];for(let __fi=0;__fi<${rawIterVar}.length;__fi++){const ${itemVar}=${rawIterVar}[__fi];${filterParts.join("")}if(__isTruthy(${condJs}))${iterVar}.push(${itemVar});}`,
 		);
@@ -223,6 +332,7 @@ function emitForNode(
 	if (node.elseBody.length > 0) {
 		ctx.parts.push(`if(${iterVar}.length===0){`);
 		const elseCtx = childCtx(ctx);
+		hoistScopeVars(node.elseBody, elseCtx);
 		emitNodes(node.elseBody, elseCtx);
 		syncCounter(ctx, elseCtx);
 		ctx.parts.push("}else{");
@@ -231,12 +341,15 @@ function emitForNode(
 	ctx.parts.push(
 		`for(let ${idxVar}=0;${idxVar}<${iterVar}.length;${idxVar}++){`,
 	);
-	const loopLocals = needsLoop ? [...node.targets, "loop"] : [...node.targets];
-	const bodyCtx = childCtx(ctx, loopLocals);
+	const bodyCtx = childCtx(ctx);
 	emitTargetBindings(node.targets, `${iterVar}[${idxVar}]`, ctx.parts, bodyCtx);
 	if (needsLoop) {
-		ctx.parts.push(`const loop=__makeLoop(${iterVar},${idxVar},1);`);
+		const loopVar = nextLocal(bodyCtx);
+		ctx.parts.push(`const ${loopVar}=__makeLoop(${iterVar},${idxVar},1);`);
+		bodyCtx.locals.set("loop", loopVar);
+		bodyCtx.scopeOwned.add("loop");
 	}
+	hoistScopeVars(node.body, bodyCtx);
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
 	ctx.parts.push("}");
@@ -246,48 +359,46 @@ function emitForNode(
 	ctx.parts.push("}");
 }
 
-function emitTargetBindings(
-	targets: string[],
-	itemExpr: string,
-	parts: string[],
-	ctx: EmitCtx,
-): void {
-	if (targets.length <= 1) {
-		const key = targets[0];
-		if (key !== undefined) {
-			parts.push(`let ${key}=${itemExpr};`);
-		}
-		return;
-	}
-	const tupleVar = nextVar(ctx);
-	parts.push(
-		`const ${tupleVar}=Array.isArray(${itemExpr})?${itemExpr}:[${itemExpr}];`,
-	);
-	for (let ti = 0; ti < targets.length; ti++) {
-		parts.push(`let ${targets[ti]}=${tupleVar}[${ti}];`);
-	}
-}
-
 function emitMacroNode(
 	node: Extract<JinjaAstNode, { kind: "macro" }>,
 	ctx: EmitCtx,
 ): void {
-	const paramNames = node.params.map((p) => p.name);
-	const macroLocals = [...paramNames, "caller"];
-	const fnSignature = paramNames.join(",");
-	ctx.locals.add(node.name);
-	ctx.declaredInBlock.add(node.name);
-	ctx.parts.push(
-		`const ${node.name}=function(${fnSignature}){let __out='';const caller=__caller;`,
-	);
-	const bodyCtx = childCtx(ctx, macroLocals);
+	const bodyCtx = childCtx(ctx);
+	const paramJsNames: string[] = [];
 	for (const p of node.params) {
-		if (p.defaultExpr !== undefined) {
+		const jsVar = nextLocal(bodyCtx);
+		paramJsNames.push(jsVar);
+		bodyCtx.locals.set(p.name, jsVar);
+		bodyCtx.scopeOwned.add(p.name);
+	}
+	const callerJsVar = nextLocal(bodyCtx);
+	bodyCtx.locals.set("caller", callerJsVar);
+	bodyCtx.scopeOwned.add("caller");
+
+	// Ensure macro variable exists in enclosing scope before emitting body
+	// (so recursive macros can call themselves).
+	let macroJsVar = ctx.locals.get(node.name);
+	if (macroJsVar === undefined || !ctx.scopeOwned.has(node.name)) {
+		macroJsVar = nextLocal(ctx);
+		ctx.parts.push(`let ${macroJsVar};`);
+		ctx.locals.set(node.name, macroJsVar);
+		ctx.scopeOwned.add(node.name);
+		bodyCtx.locals.set(node.name, macroJsVar);
+	}
+
+	ctx.parts.push(
+		`${macroJsVar}=function(${paramJsNames.join(",")}){let __out='';const ${callerJsVar}=__caller;`,
+	);
+	for (let pi = 0; pi < node.params.length; pi++) {
+		const p = node.params[pi];
+		const pJs = paramJsNames[pi];
+		if (p !== undefined && pJs !== undefined && p.defaultExpr !== undefined) {
 			ctx.parts.push(
-				`if(${p.name}===undefined)${p.name}=(${emitExpr(p.defaultExpr, bodyCtx)});`,
+				`if(${pJs}===undefined)${pJs}=(${emitExpr(p.defaultExpr, bodyCtx)});`,
 			);
 		}
 	}
+	hoistScopeVars(node.body, bodyCtx);
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
 	ctx.parts.push("return __out;};");
@@ -300,16 +411,86 @@ function emitCallNode(
 	const callerVar = nextVar(ctx);
 	const prevCallerVar = nextVar(ctx);
 	const resVar = nextVar(ctx);
-	const callerCtx = childCtx(ctx, node.callerParams);
+	const callerCtx = childCtx(ctx);
+	const paramJsNames: string[] = [];
+	for (const pName of node.callerParams) {
+		const jsVar = nextLocal(callerCtx);
+		paramJsNames.push(jsVar);
+		callerCtx.locals.set(pName, jsVar);
+		callerCtx.scopeOwned.add(pName);
+	}
 	ctx.parts.push(
-		`{const ${callerVar}=function(${node.callerParams.join(",")}){let __out='';`,
+		`{const ${callerVar}=function(${paramJsNames.join(",")}){let __out='';`,
 	);
+	hoistScopeVars(node.body, callerCtx);
 	emitNodes(node.body, callerCtx);
 	syncCounter(ctx, callerCtx);
 	ctx.parts.push("return __out;};");
 	const calleeJs = emitExpr(node.calleeExpr, ctx);
 	ctx.parts.push(
 		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}__out+=${resVar}==null?'':String(${resVar});}`,
+	);
+}
+
+function emitIfNode(
+	node: Extract<JinjaAstNode, { kind: "if" }>,
+	ctx: EmitCtx,
+): void {
+	// Jinja2 `if`/`elif`/`else` does NOT introduce a new variable scope:
+	// all `set`/`macro` variables in branches are hoisted to the enclosing scope.
+	for (let bi = 0; bi < node.branches.length; bi++) {
+		const branch = node.branches[bi];
+		if (branch === undefined) continue;
+		ctx.parts.push(
+			bi === 0
+				? `if(__isTruthy(${emitExpr(branch.cond, ctx)})){`
+				: `else if(__isTruthy(${emitExpr(branch.cond, ctx)})){`,
+		);
+		emitNodes(branch.body, ctx);
+		ctx.parts.push("}");
+	}
+	if (node.elseBody.length > 0) {
+		ctx.parts.push("else{");
+		emitNodes(node.elseBody, ctx);
+		ctx.parts.push("}");
+	}
+}
+
+function emitWithNode(
+	node: Extract<JinjaAstNode, { kind: "with" }>,
+	ctx: EmitCtx,
+): void {
+	ctx.parts.push("{");
+	const withCtx = childCtx(ctx);
+	for (const assignment of node.assignments) {
+		assertValidIdent(assignment.name);
+		// Evaluate RHS before shadowing the name in withCtx (prevents TDZ).
+		const rhs = emitExpr(assignment.expr, withCtx);
+		const jsVar = nextLocal(withCtx);
+		ctx.parts.push(`let ${jsVar}=(${rhs});`);
+		withCtx.locals.set(assignment.name, jsVar);
+		withCtx.scopeOwned.add(assignment.name);
+	}
+	hoistScopeVars(node.body, withCtx);
+	emitNodes(node.body, withCtx);
+	syncCounter(ctx, withCtx);
+	ctx.parts.push("}");
+}
+
+function emitFilterNode(
+	node: Extract<JinjaAstNode, { kind: "filter" }>,
+	ctx: EmitCtx,
+): void {
+	const savedOut = nextVar(ctx);
+	ctx.parts.push(`{const ${savedOut}=__out;__out='';`);
+	const inner = childCtx(ctx);
+	hoistScopeVars(node.body, inner);
+	emitNodes(node.body, inner);
+	syncCounter(ctx, inner);
+	const filtered = emitFilterChain("__out", node.filters, ctx);
+	const resVar = nextVar(ctx);
+	ctx.parts.push(
+		`const ${resVar}=${filtered};__out=${savedOut}+(${resVar}==null?'':String(${resVar}));}`,
 	);
 }
 
@@ -332,9 +513,11 @@ function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 		} else if (node.kind === "set") {
 			emitSetNode(node, ctx);
 		} else if (node.kind === "setAttr") {
-			const targetJs = emitExpr(node.target, ctx);
-			const rhsJs = emitExpr(node.expr, ctx);
-			ctx.parts.push(`${targetJs}[${JSON.stringify(node.prop)}]=(${rhsJs});`);
+			if (!isBlockedProp(node.prop)) {
+				const targetJs = emitExpr(node.target, ctx);
+				const rhsJs = emitExpr(node.expr, ctx);
+				ctx.parts.push(`${targetJs}[${JSON.stringify(node.prop)}]=(${rhsJs});`);
+			}
 		} else if (node.kind === "setBlock") {
 			emitSetBlockNode(node, ctx);
 		} else if (node.kind === "if") {
@@ -357,78 +540,20 @@ function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 	}
 }
 
-function emitIfNode(
-	node: Extract<JinjaAstNode, { kind: "if" }>,
-	ctx: EmitCtx,
-): void {
-	for (let bi = 0; bi < node.branches.length; bi++) {
-		const branch = node.branches[bi];
-		if (branch === undefined) continue;
-		ctx.parts.push(
-			bi === 0
-				? `if(__isTruthy(${emitExpr(branch.cond, ctx)})){`
-				: `else if(__isTruthy(${emitExpr(branch.cond, ctx)})){`,
-		);
-		const branchCtx = childCtx(ctx);
-		emitNodes(branch.body, branchCtx);
-		syncCounter(ctx, branchCtx);
-		ctx.parts.push("}");
-	}
-	if (node.elseBody.length > 0) {
-		ctx.parts.push("else{");
-		const elseCtx = childCtx(ctx);
-		emitNodes(node.elseBody, elseCtx);
-		syncCounter(ctx, elseCtx);
-		ctx.parts.push("}");
-	}
-}
-
-function emitWithNode(
-	node: Extract<JinjaAstNode, { kind: "with" }>,
-	ctx: EmitCtx,
-): void {
-	ctx.parts.push("{");
-	const withCtx = childCtx(ctx);
-	for (const assignment of node.assignments) {
-		const rhs = emitExpr(assignment.expr, withCtx);
-		withCtx.locals.add(assignment.name);
-		withCtx.declaredInBlock.add(assignment.name);
-		ctx.parts.push(`let ${assignment.name}=(${rhs});`);
-	}
-	emitNodes(node.body, withCtx);
-	syncCounter(ctx, withCtx);
-	ctx.parts.push("}");
-}
-
-function emitFilterNode(
-	node: Extract<JinjaAstNode, { kind: "filter" }>,
-	ctx: EmitCtx,
-): void {
-	const savedOut = nextVar(ctx);
-	ctx.parts.push(`{const ${savedOut}=__out;__out='';`);
-	const inner = childCtx(ctx);
-	emitNodes(node.body, inner);
-	syncCounter(ctx, inner);
-	const filtered = emitFilterChain("__out", node.filters, ctx);
-	const resVar = nextVar(ctx);
-	ctx.parts.push(
-		`const ${resVar}=${filtered};__out=${savedOut}+(${resVar}==null?'':String(${resVar}));}`,
-	);
-}
-
 export function compileJinjaAstToAot(
 	ast: JinjaAstNode[],
 	helpers: CodegenHelpers,
 ): ((ctx: Record<string, unknown>) => string) | null {
 	const ctx: EmitCtx = {
 		parts: ['"use strict";let __out="";let __caller=undefined;'],
-		locals: new Set(["namespace", "__caller"]),
-		declaredInBlock: new Set(["namespace", "__caller"]),
+		locals: new Map<string, string>(),
+		scopeOwned: new Set<string>(),
 		loopDepth: 0,
 		varCounter: 0,
 		helpers,
 	};
 	try {
+		hoistScopeVars(ast, ctx);
 		emitNodes(ast, ctx);
 	} catch {
 		return null;
@@ -442,7 +567,9 @@ export function compileJinjaAstToAot(
 			"__applyFilter",
 			"__applyTest",
 			"__makeLoop",
-			"namespace",
+			"__namespace",
+			"__get",
+			"__prop",
 			"__scope",
 			code,
 		) as (
@@ -452,9 +579,11 @@ export function compileJinjaAstToAot(
 			at: CodegenHelpers["applyTest"],
 			ml: typeof makeLoopContext,
 			ns: typeof createNamespace,
+			sg: typeof safeScopeGet,
+			sp: typeof safePropGet,
 			scope: Record<string, unknown>,
 		) => string;
-		return (scope) =>
+		return (scope: Record<string, unknown>) =>
 			fn(
 				helpers.isTruthy,
 				helpers.toArray,
@@ -462,6 +591,8 @@ export function compileJinjaAstToAot(
 				helpers.applyTest,
 				makeLoopContext,
 				createNamespace,
+				safeScopeGet,
+				safePropGet,
 				scope,
 			);
 	} catch {
