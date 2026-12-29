@@ -1,6 +1,7 @@
-import { dirname, join } from "node:path";
-import type { ShotputConfig } from "../../config";
+import { dirname } from "node:path";
+import { type ShotputConfig, createConfig } from "../../config";
 import { getLogger } from "../../logger";
+import { validateRealPath } from "../../security";
 
 export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
 
@@ -1154,10 +1155,14 @@ export async function resolveTemplateIncludes(
 	template: string,
 	templateDir: string,
 	depth = 0,
+	config?: ShotputConfig,
 ): Promise<string> {
 	if (depth >= MAX_INCLUDE_DEPTH || !template.includes("include")) {
 		return template;
 	}
+
+	const activeConfig =
+		config ?? createConfig({ allowedBasePaths: [templateDir] });
 
 	const matches: Array<{ index: number; length: number; path: string }> = [];
 	const re = new RegExp(INCLUDE_TAG_RE.source, "g");
@@ -1179,12 +1184,17 @@ export async function resolveTemplateIncludes(
 	for (let i = matches.length - 1; i >= 0; i--) {
 		const current = matches[i];
 		if (current === undefined) continue;
-		const filePath = join(templateDir, current.path);
+		const filePath = await validateRealPath(
+			activeConfig,
+			current.path,
+			templateDir,
+		);
 		const included = await Bun.file(filePath).text();
 		const resolved = await resolveTemplateIncludes(
 			included,
 			dirname(filePath),
 			depth + 1,
+			activeConfig,
 		);
 		result =
 			result.slice(0, current.index) +
@@ -1218,6 +1228,8 @@ export async function renderJinjaTemplate(
 	const resolvedTemplate = await resolveTemplateIncludes(
 		template,
 		config.templateDir,
+		0,
+		config,
 	);
 	return getCompiledJinjaRenderer(resolvedTemplate)(ctx);
 }
