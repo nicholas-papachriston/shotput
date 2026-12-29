@@ -1,3 +1,4 @@
+import { isBlockedProp } from "./scope";
 import { applyJinjaTest } from "./tests";
 
 /**
@@ -23,7 +24,9 @@ function toItemsArray(value: unknown): unknown[] {
 function getAttr(obj: unknown, attr: string): unknown {
 	let current: unknown = obj;
 	for (const part of attr.split(".")) {
-		if (current == null || typeof current !== "object") return undefined;
+		if (isBlockedProp(part) || current == null || typeof current !== "object") {
+			return undefined;
+		}
 		current = (current as Record<string, unknown>)[part];
 	}
 	return current;
@@ -153,11 +156,16 @@ function filterIndent(value: unknown, args: unknown[], kwargs: Kwargs): string {
 		.join("\n");
 }
 
+type GroupbyEntry = [unknown, unknown[]] & {
+	grouper: unknown;
+	list: unknown[];
+};
+
 function filterGroupby(
 	value: unknown,
 	args: unknown[],
 	kwargs: Kwargs,
-): Array<{ grouper: unknown; list: unknown[] }> {
+): GroupbyEntry[] {
 	const attr = String(kwargs["attribute"] ?? args[0] ?? "");
 	const groups = new Map<unknown, unknown[]>();
 	for (const item of toItemsArray(value)) {
@@ -166,10 +174,12 @@ function filterGroupby(
 		if (bucket !== undefined) bucket.push(item);
 		else groups.set(key, [item]);
 	}
-	return Array.from(groups.entries()).map(([grouper, list]) => ({
-		grouper,
-		list,
-	}));
+	return Array.from(groups.entries()).map(([grouper, list]) => {
+		const entry = [grouper, list] as GroupbyEntry;
+		entry.grouper = grouper;
+		entry.list = list;
+		return entry;
+	});
 }
 
 function filterDefault(
@@ -205,7 +215,7 @@ const JINJA_FILTERS: Record<string, JinjaFilterFn> = {
 	},
 	title: (v) =>
 		String(v ?? "").replace(
-			/\b\w+/g,
+			/[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*/g,
 			(w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(),
 		),
 	default: filterDefault,
@@ -311,7 +321,11 @@ const JINJA_FILTERS: Record<string, JinjaFilterFn> = {
 			: [],
 	tojson: (v, args, kwargs) => {
 		const indent = (kwargs["indent"] ?? args[0]) as number | undefined;
-		return JSON.stringify(v, null, indent);
+		return JSON.stringify(v, null, indent)
+			.replace(/</g, "\\u003c")
+			.replace(/>/g, "\\u003e")
+			.replace(/&/g, "\\u0026")
+			.replace(/'/g, "\\u0027");
 	},
 	escape: (v) => htmlEscape(String(v ?? "")),
 	e: (v) => htmlEscape(String(v ?? "")),
@@ -346,6 +360,12 @@ const JINJA_FILTERS: Record<string, JinjaFilterFn> = {
 		const scaled = Number(v ?? 0) * factor;
 		if (method === "ceil") return Math.ceil(scaled) / factor;
 		if (method === "floor") return Math.floor(scaled) / factor;
+		// Banker's rounding (round half to even), matching Python's round().
+		const floored = Math.floor(scaled);
+		const frac = scaled - floored;
+		if (Math.abs(frac - 0.5) < 1e-12) {
+			return (floored % 2 === 0 ? floored : floored + 1) / factor;
+		}
 		return Math.round(scaled) / factor;
 	},
 	min: (v, _args, kwargs) => {

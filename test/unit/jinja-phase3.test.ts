@@ -76,4 +76,84 @@ describe("jinja2 phase 3 stdlib filters, tests, and expressions", () => {
 			),
 		).toBe("p,q|1,2");
 	});
+
+	it("supports groupby with both tuple unpacking and attribute access", async () => {
+		const users = [
+			{ name: "Ada", age: 30 },
+			{ name: "Bob", age: 25 },
+			{ name: "Cat", age: 30 },
+		];
+		expect(
+			await renderJinja(
+				"{% for g, l in users | groupby('age') %}{{ g }}:{{ l | length }};{% endfor %}",
+				{ users },
+			),
+		).toBe("30:2;25:1;");
+		expect(
+			await renderJinja(
+				"{% for grp in users | groupby('age') %}{{ grp.grouper }}:{{ grp.list | map(attribute='name') | join(',') }};{% endfor %}",
+				{ users },
+			),
+		).toBe("30:Ada,Cat;25:Bob;");
+	});
+
+	it("applies | tighter than ~, handles parenthesized filters, and preserves keywords in strings", async () => {
+		expect(
+			await renderJinja("{{ (name | upper) ~ '!' }}", { name: "Ann" }),
+		).toBe("ANN!");
+		expect(await renderJinja("{{ name | upper ~ '!' }}", { name: "Ann" })).toBe(
+			"ANN!",
+		);
+		expect(
+			await renderJinja("{{ name ~ ' and ' ~ name }}", { name: "Ann" }),
+		).toBe("Ann and Ann");
+		expect(
+			await renderJinja(
+				"{% for x in xs %}{{ x }}{{ ', ' if not loop.last else '' }}{% endfor %}",
+				{ xs: ["a", "b", "c"] },
+			),
+		).toBe("a, b, c");
+	});
+
+	it("supports space-separated test args, HTML-safe tojson, banker's rounding, and apostrophe title", async () => {
+		expect(await renderJinja("{% if 4 is divisibleby 2 %}yes{% endif %}")).toBe(
+			"yes",
+		);
+		expect(
+			await renderJinja("{% if 5 is not divisibleby 2 %}odd{% endif %}"),
+		).toBe("odd");
+		expect(
+			await renderJinja("{{ payload | tojson }}", {
+				payload: { html: "<script>&'</script>" },
+			}),
+		).toBe(
+			'{"html":"\\u003cscript\\u003e\\u0026\\u0027\\u003c/script\\u003e"}',
+		);
+		expect(await renderJinja("{{ 2.5 | round }}|{{ 3.5 | round }}")).toBe(
+			"2|4",
+		);
+		expect(await renderJinja('{{ "it\'s a test" | title }}')).toBe(
+			"It's A Test",
+		);
+	});
+
+	it("blocks prototype-chain access in filters and method calls", async () => {
+		expect(
+			await renderJinja(
+				"{{ items | map(attribute='__proto__') | join(',') }}",
+				{
+					items: [{ a: 1 }],
+				},
+			),
+		).toBe("");
+		expect(
+			await renderJinja(
+				"{{ items | map(attribute='constructor') | join(',') }}",
+				{
+					items: [{ a: 1 }],
+				},
+			),
+		).toBe("");
+		await expect(renderJinja("{{ ''.constructor() }}")).rejects.toThrow();
+	});
 });

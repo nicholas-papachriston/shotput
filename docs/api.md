@@ -90,7 +90,7 @@ interface ShotputOutput {
 ### Example
 
 ```ts
-import { shotput } from "shotput";
+import { shotput } from "shotput-js";
 
 // One-off: chain config setters and call .run()
 const result = await shotput()

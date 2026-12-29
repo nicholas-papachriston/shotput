@@ -1,3 +1,5 @@
+import { isBlockedProp } from "./scope";
+
 /**
  * Runtime helpers for Python-like Jinja2 expressions:
  * - slicing (`xs[1:4]`, `xs[::-1]`, `xs[-2:]`)
@@ -120,7 +122,7 @@ export function jinjaCallMethod(
 	method: string,
 	args: unknown[],
 ): unknown {
-	if (obj == null) return undefined;
+	if (obj == null || isBlockedProp(method)) return undefined;
 	if (typeof obj === "string") {
 		const res = callStringMethod(obj, method, args);
 		if (res.handled) return res.value;
