@@ -78,7 +78,9 @@ function expandMd(content: string): string {
 
 function expandJinja(content: string, config: ShotputConfig): string {
 	const renderer = getCompiledJinjaRenderer(content);
-	return renderer(buildJinjaContext(config), getVault(config)?.seal);
+	const vault = getVault(config);
+	const seal = config.allowShell ? vault?.sealForce : vault?.seal;
+	return renderer(buildJinjaContext(config), seal);
 }
 
 export const handleFormat = async (

@@ -1239,7 +1239,8 @@ export async function renderJinjaTemplate(
 	precompiled?: CompiledJinjaRenderer,
 ): Promise<string> {
 	const ctx = buildJinjaContext(config);
-	const seal = getVault(config)?.seal;
+	const vault = getVault(config);
+	const seal = config.allowShell ? vault?.sealForce : vault?.seal;
 	if (precompiled !== undefined) {
 		return precompiled(ctx, seal);
 	}

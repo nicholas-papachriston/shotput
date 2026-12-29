@@ -599,4 +599,64 @@ describe("plain text value handling and HTTP request gating", () => {
 		expect(res.error).toBeUndefined();
 		expect(res.content).toBe("Part: $&|$1|$$|$`");
 	});
+
+	it("keeps Jinja values bound as shell env vars and tracks nested command-substitution quotes, comments, and here-documents", async () => {
+		const jinjaRes = await shotput()
+			.templateSyntax("jinja2")
+			.template(
+				"{% raw %}{{shell:printf %s {% endraw %}{{ context.v }}{% raw %}}}{% endraw %}",
+			)
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ v: "a; echo BAD" })
+			.run();
+		expect(jinjaRes.error).toBeUndefined();
+		expect(jinjaRes.content).toBe("a; echo BAD");
+
+		const nestedDbl = await shotput()
+			.template('{{shell:printf %s "$(printf %s "{{context.v}}")"}}')
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ v: "Ann  Lee" })
+			.run();
+		expect(nestedDbl.content).toBe("Ann  Lee");
+
+		const nestedSgl = await shotput()
+			.template("{{shell:printf %s \"$(printf %s 'a{{context.v}}')\"}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ v: "Ann  Lee" })
+			.run();
+		expect(nestedSgl.content).toBe("aAnn  Lee");
+
+		const commentRes = await shotput()
+			.template("{{shell:: # don't\nprintf %s {{context.v}}}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ v: "Ann  Lee" })
+			.run();
+		expect(commentRes.content).toBe("Ann  Lee");
+
+		const heredocRes = await shotput()
+			.template("{{shell:cat <<EOF\ndon't {{context.v}}!\nEOF\n}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ v: "Ann  Lee" })
+			.run();
+		expect(heredocRes.content).toBe("don't Ann  Lee!");
+
+		const quotedHeredocRes = await shotput()
+			.template("{{shell:cat <<'EOF'\nHi {{context.v}}!\nEOF\n}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ v: "Ann  Lee" })
+			.run();
+		expect(quotedHeredocRes.content).toContain("quoted here-document");
+	});
 });

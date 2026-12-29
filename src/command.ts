@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { getLogger } from "./logger";
-import { sealWithConfig } from "./runtime/valueVault";
+import { sealForceWithConfig, sealWithConfig } from "./runtime/valueVault";
 import { validatePath } from "./security";
 import type { SourcePlugin } from "./sources/plugins";
 import { parseYaml } from "./yaml";
@@ -164,7 +164,9 @@ export const createCommandPlugin = (): SourcePlugin => ({
 			substituted = substituted.replace(
 				placeholderPattern,
 				(_match: string, key: string) =>
-					sealWithConfig(config, params[key] ?? ""),
+					config.allowShell
+						? sealForceWithConfig(config, params[key] ?? "")
+						: sealWithConfig(config, params[key] ?? ""),
 			);
 		}
 
