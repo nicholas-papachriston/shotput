@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Shotput (`shotput`) is a zero-dependency programmatic templating library for Bun, designed for Gen AI applications — system prompts, personas, context engineering, and multi-source prompt assembly. It resolves templates from files, directories, globs, HTTP, S3/R2, functions, Anthropic Skills, SQLite, Redis, and custom source plugins, with optional streaming for large content, security validation, token-aware budgeting, and lifecycle hooks.
+Shotput (`shotput-js`) is a zero-dependency programmatic templating library for Bun, designed for Gen AI applications — system prompts, personas, context engineering, and multi-source prompt assembly. It resolves templates from files, directories, globs, HTTP, S3/R2, functions, Anthropic Skills, SQLite, Redis, and custom source plugins, with optional streaming for large content, security validation, token-aware budgeting, and lifecycle hooks.
 
 **Tech stack:** TypeScript (strict), Bun runtime and test runner, oxfmt for format, oxlint for lint and McCabe CCN 20 as a lint deny. Published to npm as a bundled `dist/` package with no runtime dependencies. Optional native Jinja2 syntax mode is validated against CPython Jinja2 via a Python conformance harness.
 
