@@ -1,6 +1,6 @@
 # Shotput
 
-[![npm](https://img.shields.io/npm/v/shotput)](https://www.npmjs.com/package/shotput)
+[![npm](https://img.shields.io/npm/v/shotput-js)](https://www.npmjs.com/package/shotput-js)
 [![github](https://img.shields.io/github/stars/nicholas-papachriston/shotput)](https://github.com/nicholas-papachriston/shotput)
 
 Zero dependency plug-and-play templating for Bun
@@ -8,7 +8,7 @@ Zero dependency plug-and-play templating for Bun
 ## Installation
 
 ```bash
-bun add shotput
+bun add shotput-js
 ```
 
 ## Motivation
@@ -52,7 +52,7 @@ The benchmark includes:
 ## Quick start
 
 ```ts
-import { shotput } from "shotput";
+import { shotput } from "shotput-js";
 
 const result = await shotput()
 	.templateDir("./templates")
