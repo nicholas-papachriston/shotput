@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { isAbsolute, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { ShotputConfig } from "./config";
 
 export class SecurityError extends Error {
@@ -75,23 +75,18 @@ function isWithinDir(target: string, dir: string): boolean {
 }
 
 /**
- * Validates a file path both lexically and after resolving symbolic links
- * via `realpath`, ensuring the resolved target stays within
- * `config.allowedBasePaths` (handling macOS `/tmp` -> `/private/tmp` symlinks).
+ * Validates an include path against `config.allowedBasePaths` after resolving
+ * symbolic links via `realpath`. Preserves `join(basePath, filePath)` semantics
+ * so leading slashes resolve relative to `basePath` and `..` segments that stay
+ * within `allowedBasePaths` remain valid.
  */
 export const validateRealPath = async (
 	config: ShotputConfig,
 	filePath: string,
 	basePath?: string,
 ): Promise<string> => {
-	if (filePath.includes("..") || filePath.includes("~")) {
-		throw new SecurityError(
-			`Potentially dangerous path pattern detected: ${filePath}`,
-		);
-	}
-	const lexical = isAbsolute(filePath)
-		? resolve(filePath)
-		: resolve(basePath || process.cwd(), filePath);
+	const base = basePath || process.cwd();
+	const candidate = resolve(join(base, filePath));
 	const allowedLexical = getResolvedAllowedPaths(config);
 	const allowedReal = await Promise.all(
 		allowedLexical.map(async (p) => {
@@ -102,15 +97,24 @@ export const validateRealPath = async (
 			}
 		}),
 	);
-	const lexicalAllowed =
-		allowedLexical.some((a) => isWithinDir(lexical, a)) ||
-		allowedReal.some((a) => isWithinDir(lexical, a));
-	if (!lexicalAllowed) {
-		throw new SecurityError(
-			`Path traversal detected: ${filePath} resolves to ${lexical}, which is outside allowed paths`,
+
+	let realTarget: string;
+	try {
+		realTarget = await realpath(candidate);
+	} catch (error) {
+		const realBase = await realpath(base).catch(() => resolve(base));
+		const fallbackResolved = resolve(join(realBase, filePath));
+		const withinAllowed = allowedReal.some((allowed) =>
+			isWithinDir(fallbackResolved, allowed),
 		);
+		if (!withinAllowed) {
+			throw new SecurityError(
+				`Path traversal detected: ${filePath} resolves to ${fallbackResolved}, which is outside allowed paths`,
+			);
+		}
+		throw error;
 	}
-	const realTarget = await realpath(lexical);
+
 	const withinAllowed = allowedReal.some((allowed) =>
 		isWithinDir(realTarget, allowed),
 	);

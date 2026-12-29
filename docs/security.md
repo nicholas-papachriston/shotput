@@ -19,7 +19,7 @@ This document outlines security considerations and best practices when using Sho
 
 ## Overview
 
-Shotput processes templates that can include content from various sources: local files, HTTP endpoints, S3/R2 buckets, and custom functions. Each source type presents different security considerations. A template is code, so render only templates from people you trust; values are never run as code.
+Shotput processes templates that can include content from various sources: local files, HTTP endpoints, S3/R2 buckets, and custom functions. Each source type presents different security considerations. A template is code, so render only templates from people you trust.
 
 **Key Security Principles:**
 
