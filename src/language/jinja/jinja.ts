@@ -1,8 +1,9 @@
 import { dirname } from "node:path";
 import { type ShotputConfig, createConfig } from "../../config";
 import { getLogger } from "../../logger";
-import { getVault } from "../../runtime/valueVault";
+import { getVault, unsealPlainOutsideShell } from "../../runtime/valueVault";
 import { validateRealPath } from "../../security";
+import { isInsideShellPlaceholder } from "../shotput/variables";
 
 export type CompiledJinjaRenderer = (
 	ctx: Record<string, unknown>,
@@ -1241,14 +1242,19 @@ export async function renderJinjaTemplate(
 	const ctx = buildJinjaContext(config);
 	const vault = getVault(config);
 	const seal = config.allowShell ? vault?.sealForce : vault?.seal;
+	let rendered: string;
 	if (precompiled !== undefined) {
-		return precompiled(ctx, seal);
+		rendered = precompiled(ctx, seal);
+	} else {
+		const resolvedTemplate = await resolveTemplateIncludes(
+			template,
+			config.templateDir,
+			0,
+			config,
+		);
+		rendered = getCompiledJinjaRenderer(resolvedTemplate)(ctx, seal);
 	}
-	const resolvedTemplate = await resolveTemplateIncludes(
-		template,
-		config.templateDir,
-		0,
-		config,
-	);
-	return getCompiledJinjaRenderer(resolvedTemplate)(ctx, seal);
+	return config.allowShell
+		? unsealPlainOutsideShell(rendered, config, isInsideShellPlaceholder)
+		: rendered;
 }

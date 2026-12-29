@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "./config";
+import { unsealWithConfig } from "./runtime/valueVault";
 
 /** Approximate chars per token for heuristic when no tiktoken is used. */
 const CHARS_PER_TOKEN = 4;
@@ -11,12 +12,13 @@ const CHARS_PER_TOKEN = 4;
 export function getCountFn(config: ShotputConfig): (text: string) => number {
 	const t = config.tokenizer;
 	if (t === undefined) {
-		return (text: string) => text.length;
+		return (text: string) => unsealWithConfig(config, text).length;
 	}
 	if (typeof t === "function") {
-		return t;
+		return (text: string) => t(unsealWithConfig(config, text));
 	}
-	return (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
+	return (text: string) =>
+		Math.ceil(unsealWithConfig(config, text).length / CHARS_PER_TOKEN);
 }
 
 interface TokenizerWorkerEntry {
@@ -61,7 +63,11 @@ export function getCountFnAsync(
 			new Promise<number>((resolve) => {
 				const reqId = entry.nextId++;
 				entry.pending.set(reqId, resolve);
-				entry.worker.postMessage({ type: "count", text, id: reqId });
+				entry.worker.postMessage({
+					type: "count",
+					text: unsealWithConfig(config, text),
+					id: reqId,
+				});
 			});
 	}
 	const syncFn = getCountFn(config);

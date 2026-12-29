@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { getLogger } from "./logger";
-import { sealForceWithConfig, sealWithConfig } from "./runtime/valueVault";
+import { isInsideShellPlaceholder } from "./language/shotput/variables";
+import {
+	sealForceWithConfig,
+	sealWithConfig,
+	unsealWithConfig,
+} from "./runtime/valueVault";
 import { validatePath } from "./security";
 import type { SourcePlugin } from "./sources/plugins";
 import { parseYaml } from "./yaml";
@@ -163,14 +168,17 @@ export const createCommandPlugin = (): SourcePlugin => ({
 			);
 			substituted = substituted.replace(
 				placeholderPattern,
-				(_match: string, key: string) =>
-					config.allowShell
+				(_match: string, key: string, offset: number) =>
+					isInsideShellPlaceholder(body, offset)
 						? sealForceWithConfig(config, params[key] ?? "")
 						: sealWithConfig(config, params[key] ?? ""),
 			);
 		}
 
-		const usedLength = Math.min(substituted.length, remainingLength);
+		const usedLength = Math.min(
+			unsealWithConfig(config, substituted).length,
+			remainingLength,
+		);
 		log.info(
 			`Resolved command [${name}] with ${Object.keys(params).length} params`,
 		);

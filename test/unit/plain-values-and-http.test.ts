@@ -659,4 +659,91 @@ describe("plain text value handling and HTTP request gating", () => {
 			.run();
 		expect(quotedHeredocRes.content).toContain("quoted here-document");
 	});
+
+	it("keeps dynamic paths and rule conditions working with allowShell and never slices inside vault tokens under tight length budgets", async () => {
+		const cmdDir = join(tempDir, "cmds");
+		const { mkdirSync } = await import("node:fs");
+		mkdirSync(cmdDir, { recursive: true });
+		writeFileSync(join(tempDir, "ann.md"), "ANN_CONTENT");
+		writeFileSync(join(tempDir, "short.j2"), "J[{{ name }}]");
+		writeFileSync(
+			join(tempDir, "dynpath.j2"),
+			"{% raw %}{{./{% endraw %}{{ name }}{% raw %}.md}}{% endraw %}",
+		);
+		writeFileSync(
+			join(cmdDir, "pathcmd.md"),
+			"---\nname: pathcmd\ndescription: d\nparameters:\n  name:\n    description: n\n---\nF {{./{{$name}}.md}}",
+		);
+		writeFileSync(
+			join(cmdDir, "ifcmd.md"),
+			"---\nname: ifcmd\ndescription: d\nparameters:\n  name:\n    description: n\n---\n{{#if '{{$name}}' == 'ann'}}YES{{else}}NO{{/if}}",
+		);
+		writeFileSync(
+			join(cmdDir, "saycmd.md"),
+			"---\nname: saycmd\ndescription: d\nparameters:\n  name:\n    description: n\n---\nC[{{$name}}]",
+		);
+
+		for (const allowShell of [false, true]) {
+			const jinjaPath = await shotput()
+				.templateSyntax("jinja2")
+				.template(
+					"{% raw %}{{./{% endraw %}{{ name }}{% raw %}.md}}{% endraw %}",
+				)
+				.templateDir(tempDir)
+				.allowedBasePaths([tempDir])
+				.allowShell(allowShell)
+				.context({ name: "ann" })
+				.run();
+			expect(jinjaPath.content).toEndWith("ANN_CONTENT");
+
+			const jinjaFilePath = await shotput()
+				.template("{{jinja:./dynpath.j2}}")
+				.templateDir(tempDir)
+				.allowedBasePaths([tempDir])
+				.allowShell(allowShell)
+				.context({ name: "ann" })
+				.run();
+			expect(jinjaFilePath.content).toEndWith("ANN_CONTENT");
+
+			const cmdPath = await shotput()
+				.template("{{command:pathcmd name=ann}}")
+				.templateDir(tempDir)
+				.commandsDir("cmds")
+				.allowedBasePaths([tempDir])
+				.allowShell(allowShell)
+				.run();
+			expect(cmdPath.content).toEndWith("ANN_CONTENT");
+
+			const cmdIf = await shotput()
+				.template("{{command:ifcmd name=ann}}")
+				.templateDir(tempDir)
+				.commandsDir("cmds")
+				.allowedBasePaths([tempDir])
+				.allowShell(allowShell)
+				.run();
+			expect(cmdIf.content).toBe("YES");
+
+			for (const val of ["ann", "a{b}c"]) {
+				const jinjaBudget = await shotput()
+					.template("{{jinja:./short.j2}}")
+					.templateDir(tempDir)
+					.allowedBasePaths([tempDir])
+					.allowShell(allowShell)
+					.maxPromptLength(20)
+					.context({ name: val })
+					.run();
+				expect(jinjaBudget.content).toBe(`J[${val}]`);
+			}
+
+			const cmdBudget = await shotput()
+				.template("{{command:saycmd name=ann}}")
+				.templateDir(tempDir)
+				.commandsDir("cmds")
+				.allowedBasePaths([tempDir])
+				.allowShell(allowShell)
+				.maxPromptLength(20)
+				.run();
+			expect(cmdBudget.content).toBe("C[ann]");
+		}
+	});
 });

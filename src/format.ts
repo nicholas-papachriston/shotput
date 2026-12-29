@@ -4,13 +4,19 @@
  * to a string representation (object → JSON/YAML/XML string; md → content).
  */
 import type { ShotputConfig } from "./config";
+import { processContent } from "./content";
 import { handlerErrorResult } from "./handlerResult";
 import {
 	buildJinjaContext,
 	getCompiledJinjaRenderer,
 } from "./language/jinja/jinja";
+import { isInsideShellPlaceholder } from "./language/shotput/variables";
 import { getLogger } from "./logger";
-import { getVault } from "./runtime/valueVault";
+import {
+	getVault,
+	unsealPlainOutsideShell,
+	unsealWithConfig,
+} from "./runtime/valueVault";
 import { SecurityError, validatePath } from "./security";
 import { parseJsonl } from "./support/jsonl";
 import { parseXml, xmlNodeToString } from "./support/xml";
@@ -80,7 +86,10 @@ function expandJinja(content: string, config: ShotputConfig): string {
 	const renderer = getCompiledJinjaRenderer(content);
 	const vault = getVault(config);
 	const seal = config.allowShell ? vault?.sealForce : vault?.seal;
-	return renderer(buildJinjaContext(config), seal);
+	const rendered = renderer(buildJinjaContext(config), seal);
+	return config.allowShell
+		? unsealPlainOutsideShell(rendered, config, isInsideShellPlaceholder)
+		: rendered;
 }
 
 export const handleFormat = async (
@@ -133,21 +142,24 @@ export const handleFormat = async (
 		}
 
 		let replacement = expanded;
+		const expandedRealLength = unsealWithConfig(config, expanded).length;
 		if (
 			remainingLength >= 0 &&
-			expanded.length > remainingLength &&
+			expandedRealLength > remainingLength &&
 			STRUCTURED_FORMATS.has(format)
 		) {
-			replacement = `[Truncated ${format} content: ${expanded.length} chars exceeds budget ${remainingLength}]`;
+			replacement = `[Truncated ${format} content: ${expandedRealLength} chars exceeds budget ${remainingLength}]`;
 		}
-		const used = Math.min(replacement.length, remainingLength);
-		const truncated =
-			used < replacement.length ? replacement.slice(0, used) : replacement;
+		const processed = await processContent(
+			replacement,
+			remainingLength,
+			config,
+		);
 
 		return {
-			operationResults: result.replace(match, () => truncated),
-			combinedRemainingCount: remainingLength - used,
-			replacement: truncated,
+			operationResults: result.replace(match, () => processed.content),
+			combinedRemainingCount: processed.remainingLength,
+			replacement: processed.content,
 		};
 	} catch (error) {
 		if (error instanceof SecurityError) {

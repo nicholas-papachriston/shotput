@@ -135,3 +135,136 @@ export function unsealWithConfig(config: ShotputConfig, text: string): string {
 	const vault = configVaults.get(config);
 	return vault !== undefined ? vault.unseal(text) : text;
 }
+
+/**
+ * Unseal vaulted values whose plain text contains no template braces (`{` or `}`)
+ * when they appear outside a `{{shell:...}}` placeholder.
+ */
+export function unsealPlainOutsideShell(
+	text: string,
+	config: ShotputConfig,
+	isInsideShell: (content: string, offset: number) => boolean,
+): string {
+	const vault = configVaults.get(config);
+	if (vault === undefined || !vault.hasToken(text)) return text;
+	const prefix = vault.prefix;
+	let out = "";
+	let i = 0;
+	while (i < text.length) {
+		const idx = text.indexOf(prefix, i);
+		if (idx === -1) {
+			out += text.slice(i);
+			break;
+		}
+		out += text.slice(i, idx);
+		const endIdx = text.indexOf("\u001e", idx + prefix.length);
+		if (endIdx === -1) {
+			out += text.slice(idx);
+			break;
+		}
+		const token = text.slice(idx, endIdx + 1);
+		const plain = vault.entries.get(token);
+		if (
+			plain !== undefined &&
+			!plain.includes("{") &&
+			!plain.includes("}") &&
+			!isInsideShell(text, idx)
+		) {
+			out += plain;
+		} else {
+			out += token;
+		}
+		i = endIdx + 1;
+	}
+	return out;
+}
+
+/**
+ * Measure and truncate `text` against `remainingLength` using its real (unsealed)
+ * text while keeping vault tokens atomic so a token is never sliced in half.
+ */
+export function truncatePreservingVaultTokens(
+	text: string,
+	remainingLength: number,
+	countFn: (realText: string) => number,
+	vault: ValueVault,
+): {
+	content: string;
+	length: number;
+	truncated: boolean;
+	remainingLength: number;
+} {
+	const realFull = vault.unseal(text);
+	const fullLength = countFn(realFull);
+	if (fullLength <= remainingLength) {
+		return {
+			content: text,
+			length: fullLength,
+			truncated: false,
+			remainingLength: remainingLength - fullLength,
+		};
+	}
+	if (remainingLength <= 0) {
+		return {
+			content: "",
+			length: 0,
+			truncated: true,
+			remainingLength: 0,
+		};
+	}
+
+	let low = 0;
+	let high = realFull.length;
+	while (low < high) {
+		const mid = (low + high + 1) >> 1;
+		if (countFn(realFull.slice(0, mid)) <= remainingLength) {
+			low = mid;
+		} else {
+			high = mid - 1;
+		}
+	}
+
+	let keepChars = low;
+	const prefix = vault.prefix;
+	let out = "";
+	let i = 0;
+	while (i < text.length && keepChars > 0) {
+		const idx = text.indexOf(prefix, i);
+		const litEnd = idx === -1 ? text.length : idx;
+		if (litEnd > i) {
+			const take = Math.min(keepChars, litEnd - i);
+			out += text.slice(i, i + take);
+			keepChars -= take;
+			if (keepChars === 0) break;
+		}
+		if (idx === -1) break;
+		const endIdx = text.indexOf("\u001e", idx + prefix.length);
+		if (endIdx === -1) {
+			const take = Math.min(keepChars, text.length - idx);
+			out += text.slice(idx, idx + take);
+			break;
+		}
+		const token = text.slice(idx, endIdx + 1);
+		const plain = vault.entries.get(token);
+		if (plain === undefined) {
+			const take = Math.min(keepChars, token.length);
+			out += token.slice(0, take);
+			keepChars -= take;
+		} else if (plain.length <= keepChars) {
+			out += token;
+			keepChars -= plain.length;
+		} else {
+			out += vault.sealForce(plain.slice(0, keepChars));
+			keepChars = 0;
+		}
+		i = endIdx + 1;
+	}
+
+	const usedLength = countFn(vault.unseal(out));
+	return {
+		content: out,
+		length: usedLength,
+		truncated: true,
+		remainingLength: Math.max(0, remainingLength - usedLength),
+	};
+}

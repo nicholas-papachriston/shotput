@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "./config";
+import { getVault, truncatePreservingVaultTokens } from "./runtime/valueVault";
 import { getCountFn } from "./tokens";
 import type { FileResult } from "./types";
 
@@ -15,6 +16,15 @@ export const processContent = async (
 	config?: ShotputConfig,
 ): Promise<FileResult> => {
 	const countFn = config ? getCountFn(config) : (t: string) => t.length;
+	const vault = config ? getVault(config) : undefined;
+	if (vault !== undefined && vault.hasToken(content)) {
+		return truncatePreservingVaultTokens(
+			content,
+			remainingLength,
+			countFn,
+			vault,
+		);
+	}
 	const contentLength = countFn(content);
 
 	if (contentLength <= remainingLength) {

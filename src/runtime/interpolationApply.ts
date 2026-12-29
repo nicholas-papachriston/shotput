@@ -4,7 +4,7 @@ import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "../hooks";
 import { evaluateRules } from "../language/shotput/rules";
 import type { OkfDocumentRef, OkfFrontmatter } from "../okf";
 import { TemplateType } from "../types";
-import { sealWithConfig } from "./valueVault";
+import { sealWithConfig, unsealWithConfig } from "./valueVault";
 
 export const interpolationPattern = /\{\{([^}]+)\}\}/g;
 
@@ -129,15 +129,16 @@ export async function applyReplacement(
 	let effectiveHandlerResult = handlerResult;
 	const postSourceHooks = getPostResolveSourceHooks(config);
 	if (postSourceHooks.length > 0 && replacement != null) {
+		const rawForHook = unsealWithConfig(config, replacement);
 		const sourceResult = {
 			type: templateType,
 			path: p,
-			content: replacement,
+			content: rawForHook,
 			remainingLength: remLength,
 			metadata: {
 				type: templateType,
 				path: p,
-				length: replacement.length,
+				length: rawForHook.length,
 				truncated: false,
 				processingTime: Date.now() - start,
 			},
