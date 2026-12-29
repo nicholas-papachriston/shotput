@@ -19,5 +19,13 @@
   "phase1_core:raw_block_with_whitespace_trim": "before{{ literal }}after",
   "phase1_core:set_block_and_filter": "[HELLO WORLD]",
   "phase1_core:whitespace_control_output_and_comment": "XmidY",
-  "phase1_core:whitespace_control_tags": "ABC"
+  "phase1_core:whitespace_control_tags": "ABC",
+  "phase3_stdlib:expr_python_dict_and_string_methods": "x=1;y=2;|fb|HELLO|sw_ew_ok",
+  "phase3_stdlib:expr_tilde_ternary_in_slice": "hi ada|yes|in_ok|b,c|d,c,b,a|sho",
+  "phase3_stdlib:filters_batch_slice_groupby_dictsort": "[1,2][3,0]|dev=2;ops=1;|a:2;z:1;",
+  "phase3_stdlib:filters_join_sort_unique_reverse": "1,2,3|3,2,1|a-b-c|213|3:2",
+  "phase3_stdlib:filters_map_select_reject_sum": "ada,bob,cat|ada,cat|bob|35",
+  "phase3_stdlib:filters_numeric_and_truncate_indent": "7|3.14|2:9|43|abcdefghijklmnop|a\n  b\n  c",
+  "phase3_stdlib:filters_string_ops": "Hello world|Hello World|hello jinja|2|&lt;b&gt;a&amp;b&lt;/b&gt;",
+  "phase3_stdlib:tests_extended": "all_ok"
 }

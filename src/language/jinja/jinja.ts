@@ -7,7 +7,9 @@ import {
 	compileJinjaAstToAot,
 } from "./codegen";
 import { resolveTemplateComposition } from "./composition";
+import { applyJinjaFilter } from "./filters";
 import { createNamespace } from "./scope";
+import { applyJinjaTest } from "./tests";
 
 export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
 
@@ -344,51 +346,17 @@ function parseCall(part: string): { name: string; args: string[] } {
 	return { name, args: splitTopLevel(argStr, ",") };
 }
 
-function applyFilter(name: string, value: unknown, args: unknown[]): unknown {
-	if (name === "trim") {
-		return String(value ?? "").trim();
-	}
-	if (name === "upper") {
-		return String(value ?? "").toUpperCase();
-	}
-	if (name === "lower") {
-		return String(value ?? "").toLowerCase();
-	}
-	if (name === "default") {
-		if (value == null || value === "") {
-			return args[0] ?? "";
-		}
-		return value;
-	}
-	if (name === "length") {
-		if (Array.isArray(value) || typeof value === "string") return value.length;
-		if (value != null && typeof value === "object") {
-			return Object.keys(value as Record<string, unknown>).length;
-		}
-		return 0;
-	}
-	return value;
+function applyFilter(
+	name: string,
+	value: unknown,
+	args: unknown[],
+	kwargs: Record<string, unknown> = {},
+): unknown {
+	return applyJinjaFilter(name, value, args, kwargs);
 }
 
 function applyTest(name: string, value: unknown, args: unknown[]): boolean {
-	if (name === "divisibleby") {
-		const by = Number(args[0] ?? 1);
-		const num = Number(value ?? 0);
-		return by !== 0 && num % by === 0;
-	}
-	if (name === "defined") {
-		return value !== undefined;
-	}
-	if (name === "undefined") {
-		return value === undefined;
-	}
-	if (name === "odd") {
-		return Number(value ?? 0) % 2 === 1;
-	}
-	if (name === "even") {
-		return Number(value ?? 0) % 2 === 0;
-	}
-	return false;
+	return applyJinjaTest(name, value, args);
 }
 
 function splitTopLevelKeyword(input: string, keyword: string): string[] {
@@ -1128,6 +1096,9 @@ function renderNodes(
 const AOT_EXPR_MATCH_REGEX =
 	/^(.*?)\s+is\s+(not\s+)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\((.*)\))?$/;
 const NAMESPACE_CALL_RE = /^namespace\s*\(([\s\S]*)\)$/;
+const PY_METHOD_RE =
+	/^([\s\S]+)\.(items|keys|values|get|startswith|endswith|strip|lstrip|rstrip|lower|upper|replace|split)\(([^()]*)\)$/;
+const PY_SLICE_RE = /^([a-zA-Z_$][a-zA-Z0-9_$.]*)\[([^\]\[]*:[^\]\[]*)\]$/;
 
 function rewriteNamespaceExpr(trimmed: string): string | null {
 	const nsMatch = trimmed.match(NAMESPACE_CALL_RE);
@@ -1148,39 +1119,169 @@ function rewriteNamespaceExpr(trimmed: string): string | null {
 	return `namespace({${pairs.join(",")}})`;
 }
 
+function rewriteTernaryExpr(trimmed: string): string | null {
+	const ifParts = splitTopLevelKeyword(trimmed, "if");
+	if (ifParts.length !== 2) return null;
+	const elseParts = splitTopLevelKeyword(ifParts[1] ?? "", "else");
+	if (elseParts.length !== 2) return null;
+	const thenJs = aotExpr(ifParts[0] ?? "");
+	const condJs = aotExpr(elseParts[0] ?? "");
+	const elseJs = aotExpr(elseParts[1] ?? "");
+	return `(__isTruthy(${condJs})?(${thenJs}):(${elseJs}))`;
+}
+
+function rewriteInExpr(trimmed: string): string | null {
+	const notInParts = splitTopLevelKeyword(trimmed, "not in");
+	if (notInParts.length === 2) {
+		return `(!__in(${aotExpr(notInParts[0] ?? "")},${aotExpr(notInParts[1] ?? "")}))`;
+	}
+	const inParts = splitTopLevelKeyword(trimmed, "in");
+	if (inParts.length === 2) {
+		return `(__in(${aotExpr(inParts[0] ?? "")},${aotExpr(inParts[1] ?? "")}))`;
+	}
+	return null;
+}
+
+function rewriteSliceExpr(trimmed: string): string | null {
+	const m = trimmed.match(PY_SLICE_RE);
+	if (m === null) return null;
+	const targetJs = aotExpr(m[1] ?? "");
+	const sliceParts = (m[2] ?? "").split(":");
+	const start = sliceParts[0]?.trim() ? aotExpr(sliceParts[0]) : "null";
+	const end = sliceParts[1]?.trim() ? aotExpr(sliceParts[1]) : "null";
+	const step = sliceParts[2]?.trim() ? aotExpr(sliceParts[2]) : "null";
+	return `__slice(${targetJs},${start},${end},${step})`;
+}
+
+function rewritePyMethodExpr(trimmed: string): string | null {
+	const m = trimmed.match(PY_METHOD_RE);
+	if (m === null) return null;
+	const objJs = aotExpr(m[1] ?? "");
+	const method = m[2] ?? "";
+	const rawArgs = (m[3] ?? "").trim();
+	const argsJs =
+		rawArgs.length > 0
+			? splitTopLevel(rawArgs, ",")
+					.map((a) => aotExpr(a))
+					.join(",")
+			: "";
+	return `__callMethod(${objJs},${JSON.stringify(method)},[${argsJs}])`;
+}
+
+function emitFilterCallJs(rawFilter: string, inputCode: string): string {
+	const trimmed = rawFilter.trim();
+	const headMatch = trimmed.match(
+		/^([a-zA-Z_][a-zA-Z0-9_]*)(?:\(([\s\S]*?)\))?([\s\S]*)$/,
+	);
+	if (headMatch === null) {
+		return inputCode;
+	}
+	const name = headMatch[1] ?? "";
+	const argStr = (headMatch[2] ?? "").trim();
+	const trailing = (headMatch[3] ?? "").trim();
+	const rawArgs =
+		argStr.length === 0
+			? []
+			: argStr.includes(",")
+				? splitTopLevel(argStr, ",")
+				: [argStr];
+	const posArgs: string[] = [];
+	const kwPairs: string[] = [];
+	for (const rawArg of rawArgs) {
+		const eq = findTopLevelEquals(rawArg);
+		if (eq !== -1) {
+			const k = rawArg.slice(0, eq).trim();
+			const v = aotExpr(rawArg.slice(eq + 1).trim());
+			kwPairs.push(`${JSON.stringify(k)}:${v}`);
+		} else {
+			posArgs.push(aotExpr(rawArg));
+		}
+	}
+	const kwargsJs = kwPairs.length > 0 ? `,{${kwPairs.join(",")}}` : "";
+	const callJs = `__applyFilter(${JSON.stringify(name)},${inputCode},[${posArgs.join(",")}]${kwargsJs})`;
+	return trailing.length > 0 ? `(${callJs} ${toJsExpr(trailing)})` : callJs;
+}
+
+function rewriteBinaryOrPipeExpr(trimmed: string): string | null {
+	if (trimmed.includes(" or ")) {
+		const orParts = splitTopLevelKeyword(trimmed, "or");
+		if (orParts.length > 1) {
+			return `(${orParts.map((p) => aotExpr(p)).join("||")})`;
+		}
+	}
+	if (trimmed.includes(" and ")) {
+		const andParts = splitTopLevelKeyword(trimmed, "and");
+		if (andParts.length > 1) {
+			return `(${andParts.map((p) => aotExpr(p)).join("&&")})`;
+		}
+	}
+	if (trimmed.includes("|")) {
+		const pipeParts = splitTopLevel(trimmed, "|");
+		if (pipeParts.length > 1) {
+			let code = aotExpr(pipeParts[0] ?? "");
+			for (let fi = 1; fi < pipeParts.length; fi++) {
+				code = emitFilterCallJs(pipeParts[fi] ?? "", code);
+			}
+			return code;
+		}
+	}
+	if (trimmed.includes("~")) {
+		const concatParts = splitTopLevel(trimmed, "~");
+		if (concatParts.length > 1) {
+			return `(${concatParts.map((p) => `String((${aotExpr(p)})??"")`).join("+")})`;
+		}
+	}
+	return null;
+}
+
+function rewriteIsTestExpr(trimmed: string): string | null {
+	const isMatch = trimmed.match(AOT_EXPR_MATCH_REGEX);
+	if (isMatch === null) return null;
+	const leftJs = aotExpr(isMatch[1] ?? "");
+	const neg = (isMatch[2] ?? "").trim().startsWith("not");
+	const testName = (isMatch[3] ?? "").trim();
+	const argExpr = (isMatch[4] ?? "").trim();
+	const argParts = argExpr.length > 0 ? splitTopLevel(argExpr, ",") : [];
+	const argsJs = argParts.map((a) => aotExpr(a)).join(",");
+	const call = `__applyTest(${JSON.stringify(testName)},${leftJs},[${argsJs}])`;
+	return neg ? `!${call}` : call;
+}
+
 function aotExpr(expr: string): string {
 	const trimmed = expr.trim();
+	if (isPathExpr(trimmed)) return trimmed;
+
+	if (trimmed.includes(" if ") && trimmed.includes(" else ")) {
+		const ternary = rewriteTernaryExpr(trimmed);
+		if (ternary !== null) return ternary;
+	}
+
+	const binaryOrPipe = rewriteBinaryOrPipeExpr(trimmed);
+	if (binaryOrPipe !== null) return binaryOrPipe;
+
+	if (trimmed.includes(" in ")) {
+		const inJs = rewriteInExpr(trimmed);
+		if (inJs !== null) return inJs;
+	}
+
+	if (trimmed.includes(" is ")) {
+		const isJs = rewriteIsTestExpr(trimmed);
+		if (isJs !== null) return isJs;
+	}
 
 	if (trimmed.startsWith("namespace")) {
 		const rewritten = rewriteNamespaceExpr(trimmed);
 		if (rewritten !== null) return rewritten;
 	}
 
-	if (trimmed.includes(" is ")) {
-		const isMatch = trimmed.match(AOT_EXPR_MATCH_REGEX);
-		if (isMatch !== null) {
-			const leftJs = aotExpr(isMatch[1] ?? "");
-			const neg = (isMatch[2] ?? "").trim().startsWith("not");
-			const testName = (isMatch[3] ?? "").trim();
-			const argExpr = (isMatch[4] ?? "").trim();
-			const argParts = argExpr.length > 0 ? splitTopLevel(argExpr, ",") : [];
-			const argsJs = argParts.map((a) => aotExpr(a)).join(",");
-			const call = `__applyTest(${JSON.stringify(testName)},${leftJs},[${argsJs}])`;
-			return neg ? `!${call}` : call;
-		}
+	if (trimmed.includes(":") && trimmed.includes("[")) {
+		const sliced = rewriteSliceExpr(trimmed);
+		if (sliced !== null) return sliced;
 	}
 
-	if (trimmed.includes("|")) {
-		const pipeParts = splitTopLevel(trimmed, "|");
-		if (pipeParts.length > 1) {
-			let code = aotExpr(pipeParts[0] ?? "");
-			for (let fi = 1; fi < pipeParts.length; fi++) {
-				const call = parseCall(pipeParts[fi] ?? "");
-				const argsJs = call.args.map((a) => aotExpr(a)).join(",");
-				code = `__applyFilter(${JSON.stringify(call.name)},${code},[${argsJs}])`;
-			}
-			return code;
-		}
+	if (trimmed.includes(".") && trimmed.endsWith(")")) {
+		const methodJs = rewritePyMethodExpr(trimmed);
+		if (methodJs !== null) return methodJs;
 	}
 
 	return toJsExpr(trimmed);

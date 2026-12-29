@@ -1,8 +1,10 @@
+import { jinjaCallMethod, jinjaSlice } from "./expr";
 import {
 	createNamespace,
 	makeLoopContext,
 	rewriteIdentifiersForScope,
 } from "./scope";
+import { jinjaContains } from "./tests";
 
 export interface JinjaMacroParam {
 	name: string;
@@ -61,7 +63,12 @@ export type JinjaAstNode =
 export interface CodegenHelpers {
 	isTruthy: (value: unknown) => boolean;
 	toArray: (value: unknown) => unknown[];
-	applyFilter: (name: string, value: unknown, args: unknown[]) => unknown;
+	applyFilter: (
+		name: string,
+		value: unknown,
+		args: unknown[],
+		kwargs?: Record<string, unknown>,
+	) => unknown;
 	applyTest: (name: string, value: unknown, args: unknown[]) => boolean;
 	compileExprToJs: (expr: string) => string;
 }
@@ -441,6 +448,9 @@ export function compileJinjaAstToAot(
 			"__toArray",
 			"__applyFilter",
 			"__applyTest",
+			"__in",
+			"__slice",
+			"__callMethod",
 			"__makeLoop",
 			"namespace",
 			"__scope",
@@ -450,6 +460,9 @@ export function compileJinjaAstToAot(
 			ta: CodegenHelpers["toArray"],
 			af: CodegenHelpers["applyFilter"],
 			at: CodegenHelpers["applyTest"],
+			inc: typeof jinjaContains,
+			sl: typeof jinjaSlice,
+			cm: typeof jinjaCallMethod,
 			ml: typeof makeLoopContext,
 			ns: typeof createNamespace,
 			scope: Record<string, unknown>,
@@ -460,6 +473,9 @@ export function compileJinjaAstToAot(
 				helpers.toArray,
 				helpers.applyFilter,
 				helpers.applyTest,
+				jinjaContains,
+				jinjaSlice,
+				jinjaCallMethod,
 				makeLoopContext,
 				createNamespace,
 				scope,
