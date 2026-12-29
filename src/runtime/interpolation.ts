@@ -211,9 +211,13 @@ export const interpolation = async (
 			: evaluateInterpolationContent(processedContent, effectiveConfig, depth);
 	const currentMetadata = mapInterpolationMetadata(metadata);
 
-	const usedLength = config.tokenizer
-		? await getCountFnAsync(config)(processedTemplate)
-		: processedTemplate.length;
+	const realProcessedForLength = unsealWithConfig(
+		effectiveConfig,
+		processedTemplate,
+	);
+	const usedLength = effectiveConfig.tokenizer
+		? await getCountFnAsync(effectiveConfig)(realProcessedForLength)
+		: realProcessedForLength.length;
 	const finalRemainingLength = Math.max(0, config.maxPromptLength - usedLength);
 
 	if (processedTemplate === contentAfterVariables) {

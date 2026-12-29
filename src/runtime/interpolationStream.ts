@@ -45,6 +45,7 @@ export function interpolationStream(
 	mergeContext?: Record<string, unknown>,
 	rulesAlreadyEvaluated = false,
 	contentFullyEvaluated = false,
+	keepSealed = false,
 ): InterpolationStreamResult {
 	if (depth === 0) {
 		clearStatCache();
@@ -52,7 +53,9 @@ export function interpolationStream(
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
 	const unsealOut = (chunk: string): string =>
-		depth === 0 ? unsealWithConfig(effectiveConfig, chunk) : chunk;
+		depth === 0 && !keepSealed
+			? unsealWithConfig(effectiveConfig, chunk)
+			: chunk;
 	const contentAfterVariables = evaluateInterpolationContent(
 		content,
 		effectiveConfig,
@@ -134,9 +137,13 @@ export function interpolationStream(
 						depth,
 					);
 		currentMetadata = mapInterpolationMetadata(parallelResult.metadata);
+		const realProcessedForLength = unsealWithConfig(
+			effectiveConfig,
+			processedTemplate,
+		);
 		const usedLength = configToUse.tokenizer
-			? await getCountFnAsync(configToUse)(processedTemplate)
-			: processedTemplate.length;
+			? await getCountFnAsync(configToUse)(realProcessedForLength)
+			: realProcessedForLength.length;
 		finalRemainingLength = Math.max(
 			0,
 			configToUse.maxPromptLength - usedLength,

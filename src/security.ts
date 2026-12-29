@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { ShotputConfig } from "./config";
 
 export class SecurityError extends Error {
@@ -67,11 +68,72 @@ export const validatePath = (
 	return resolvedPath;
 };
 
+function isWithinDir(target: string, dir: string): boolean {
+	if (target === dir) return true;
+	const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+	return target.startsWith(prefix);
+}
+
 /**
- * Checks if a hostname belongs to a private network.
+ * Validates an include path against `config.allowedBasePaths` after resolving
+ * symbolic links via `realpath`. Preserves `join(basePath, filePath)` semantics
+ * so leading slashes resolve relative to `basePath` and `..` segments that stay
+ * within `allowedBasePaths` remain valid.
  */
-const isPrivateNetwork = (hostname: string): boolean => {
-	const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+export const validateRealPath = async (
+	config: ShotputConfig,
+	filePath: string,
+	basePath?: string,
+): Promise<string> => {
+	const base = basePath || process.cwd();
+	const candidate = resolve(join(base, filePath));
+	const allowedLexical = getResolvedAllowedPaths(config);
+	const allowedReal = await Promise.all(
+		allowedLexical.map(async (p) => {
+			try {
+				return await realpath(p);
+			} catch {
+				return p;
+			}
+		}),
+	);
+
+	let realTarget: string;
+	try {
+		realTarget = await realpath(candidate);
+	} catch (error) {
+		const realBase = await realpath(base).catch(() => resolve(base));
+		const fallbackResolved = resolve(join(realBase, filePath));
+		const withinAllowed = allowedReal.some((allowed) =>
+			isWithinDir(fallbackResolved, allowed),
+		);
+		if (!withinAllowed) {
+			throw new SecurityError(
+				`Path traversal detected: ${filePath} resolves to ${fallbackResolved}, which is outside allowed paths`,
+			);
+		}
+		throw error;
+	}
+
+	const withinAllowed = allowedReal.some((allowed) =>
+		isWithinDir(realTarget, allowed),
+	);
+	if (!withinAllowed) {
+		throw new SecurityError(
+			`Path traversal detected: ${filePath} resolves to ${realTarget}, which is outside allowed paths`,
+		);
+	}
+	return realTarget;
+};
+
+/**
+ * Checks if a hostname or IP address belongs to a private or loopback network.
+ */
+export const isPrivateNetwork = (hostname: string): boolean => {
+	const host = hostname
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.+$/, "")
+		.toLowerCase();
 
 	// Check for localhost and loopback
 	if (

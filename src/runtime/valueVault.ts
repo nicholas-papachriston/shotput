@@ -2,15 +2,27 @@ import { randomUUID } from "node:crypto";
 import type { ShotputConfig } from "../config";
 
 /**
- * Per-run vault that seals dynamic values and external web responses behind
- * unforgeable tokens containing no template delimiters (`{`, `}`, `#`, `%`),
- * preventing any subsequent rule, variable, or source pass from re-parsing
- * them as template syntax. Tokens are unsealed once at the final output boundary.
+ * Per-run vault that seals dynamic values containing template delimiters
+ * (`{` or `}`), shell-command arguments, and external data responses behind
+ * unforgeable tokens containing no delimiters, preventing any subsequent rule,
+ * variable, section, or source pass from re-parsing them as template syntax.
+ * Tokens are unsealed once at the final output boundary.
  */
 export interface ValueVault {
 	readonly entries: Map<string, string>;
+	readonly prefix: string;
 	seal(value: string): string;
+	sealForce(value: string): string;
 	unseal(text: string): string;
+	hasToken(text: string): boolean;
+	replaceTokens(
+		text: string,
+		replacer: (plain: string, fullMatch: string) => string,
+	): string;
+	replaceQuotedOrBareTokens(
+		text: string,
+		replacer: (plain: string) => string,
+	): string;
 }
 
 const configVaults = new WeakMap<ShotputConfig, ValueVault>();
@@ -18,25 +30,68 @@ const configVaults = new WeakMap<ShotputConfig, ValueVault>();
 export function createValueVault(): ValueVault {
 	const nonce = randomUUID().replace(/-/g, "");
 	const entries = new Map<string, string>();
-	const prefix = `\u0000SPV_${nonce}_`;
-	const tokenRegex = new RegExp(`\u0000SPV_${nonce}_\\d+\u0000`, "g");
+	const prefix = `\u001eSPV_${nonce}_`;
+	const tokenRegex = new RegExp(`\u001eSPV_${nonce}_\\d+\u001e`, "g");
+	const quotedOrBareRegex = new RegExp(
+		`(['"]?)\u001eSPV_${nonce}_\\d+\u001e\\1`,
+		"g",
+	);
+
+	const hasToken = (text: string): boolean =>
+		entries.size > 0 && text.includes(prefix);
 
 	const unseal = (text: string): string => {
-		if (entries.size === 0 || !text.includes(prefix)) return text;
+		if (!hasToken(text)) return text;
 		return text.replace(tokenRegex, (match) => entries.get(match) ?? match);
 	};
 
-	const seal = (value: string): string => {
-		if (value.length === 0) return "";
-		// Flatten any already-sealed tokens from this same vault (e.g. macro return values)
-		// so a single-pass unseal at the output boundary restores the exact plain text.
+	const sealForce = (value: string): string => {
 		const plain = value.includes(prefix) ? unseal(value) : value;
-		const token = `${prefix}${entries.size}\u0000`;
+		const token = `${prefix}${entries.size}\u001e`;
 		entries.set(token, plain);
 		return token;
 	};
 
-	return { entries, seal, unseal };
+	const seal = (value: string): string => {
+		if (value.length === 0) return "";
+		// Values without `{` or `}` cannot open/close template, rule, or section tags.
+		if (!value.includes("{") && !value.includes("}")) return value;
+		return sealForce(value);
+	};
+
+	const replaceTokens = (
+		text: string,
+		replacer: (plain: string, fullMatch: string) => string,
+	): string => {
+		if (!hasToken(text)) return text;
+		return text.replace(tokenRegex, (match) => {
+			const plain = entries.get(match);
+			return plain !== undefined ? replacer(plain, match) : match;
+		});
+	};
+
+	const replaceQuotedOrBareTokens = (
+		text: string,
+		replacer: (plain: string) => string,
+	): string => {
+		if (!hasToken(text)) return text;
+		return text.replace(quotedOrBareRegex, (match, quote: string) => {
+			const token = quote ? match.slice(1, -1) : match;
+			const plain = entries.get(token);
+			return plain !== undefined ? replacer(plain) : match;
+		});
+	};
+
+	return {
+		entries,
+		prefix,
+		seal,
+		sealForce,
+		unseal,
+		hasToken,
+		replaceTokens,
+		replaceQuotedOrBareTokens,
+	};
 }
 
 export function attachVault(config: ShotputConfig, vault: ValueVault): void {
@@ -66,6 +121,14 @@ export function getVault(config: ShotputConfig): ValueVault | undefined {
 export function sealWithConfig(config: ShotputConfig, value: string): string {
 	const vault = configVaults.get(config);
 	return vault !== undefined ? vault.seal(value) : value;
+}
+
+export function sealForceWithConfig(
+	config: ShotputConfig,
+	value: string,
+): string {
+	const vault = configVaults.get(config);
+	return vault !== undefined ? vault.sealForce(value) : value;
 }
 
 export function unsealWithConfig(config: ShotputConfig, text: string): string {

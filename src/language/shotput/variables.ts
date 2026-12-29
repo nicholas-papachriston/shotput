@@ -1,5 +1,18 @@
 import type { ShotputConfig } from "../../config";
-import { sealWithConfig } from "../../runtime/valueVault";
+import { sealForceWithConfig, sealWithConfig } from "../../runtime/valueVault";
+
+/**
+ * Returns true if `offset` lies inside an unclosed `{{shell:...` placeholder.
+ */
+export function isInsideShellPlaceholder(
+	content: string,
+	offset: number,
+): boolean {
+	const shellStart = content.lastIndexOf("{{shell:", offset);
+	if (shellStart === -1) return false;
+	const closeAfter = content.indexOf("}}", shellStart + 8);
+	return closeAfter === -1 || closeAfter >= offset;
+}
 
 const CACHE_CAP = 20_000;
 
@@ -153,18 +166,27 @@ export function substituteLoopVariables(
 
 	return content.replace(
 		COMBINED_LOOP_VAR_PLACEHOLDER,
-		(_match: string, inner: string, loopKind?: string) => {
+		(
+			_match: string,
+			inner: string,
+			loopKind: string | undefined,
+			offset: number,
+		) => {
+			let resolved: string;
 			if (loopKind !== undefined) {
-				if (loopKind === "item.name") return sealWithConfig(config, nameVal);
-				if (loopKind === "item.value") return sealWithConfig(config, valueVal);
-				if (loopKind === "index") return sealWithConfig(config, indexVal);
-				if (loopKind === "item") return sealWithConfig(config, itemVal);
-				if (loopKind === "first")
-					return sealWithConfig(config, String(loopState?.first ?? false));
-				if (loopKind === "last")
-					return sealWithConfig(config, String(loopState?.last ?? false));
+				if (loopKind === "item.name") resolved = nameVal;
+				else if (loopKind === "item.value") resolved = valueVal;
+				else if (loopKind === "index") resolved = indexVal;
+				else if (loopKind === "item") resolved = itemVal;
+				else if (loopKind === "first")
+					resolved = String(loopState?.first ?? false);
+				else resolved = String(loopState?.last ?? false);
+			} else {
+				resolved = getVariableValue(inner, config);
 			}
-			return sealWithConfig(config, getVariableValue(inner, config));
+			return isInsideShellPlaceholder(content, offset)
+				? sealForceWithConfig(config, resolved)
+				: sealWithConfig(config, resolved);
 		},
 	);
 }
@@ -178,7 +200,13 @@ export function substituteVariables(
 	content: string,
 	config: ShotputConfig,
 ): string {
-	return content.replace(VARIABLE_PLACEHOLDER, (_, inner: string) =>
-		sealWithConfig(config, getVariableValue(inner, config)),
+	return content.replace(
+		VARIABLE_PLACEHOLDER,
+		(_match: string, inner: string, offset: number) => {
+			const val = getVariableValue(inner, config);
+			return isInsideShellPlaceholder(content, offset)
+				? sealForceWithConfig(config, val)
+				: sealWithConfig(config, val);
+		},
 	);
 }

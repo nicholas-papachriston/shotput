@@ -48,6 +48,7 @@ export interface ParseSectionsResult {
 export function parseOutputSections(
 	content: string,
 	sectionBudgets?: Record<string, number>,
+	unseal?: (text: string) => string,
 ): ParseSectionsResult {
 	const sections: Section[] = [];
 	const sectionOpenRegex = /\{\{#section:(\w+)(\s+[^}]*)?\}\}/g;
@@ -63,7 +64,8 @@ export function parseOutputSections(
 		const openEnd = match.index + match[0].length;
 		const closeIndex = findSectionClose(content, openEnd);
 		if (closeIndex === -1) break;
-		let sectionContent = content.slice(openEnd, closeIndex);
+		const rawSectionContent = content.slice(openEnd, closeIndex);
+		let sectionContent = unseal ? unseal(rawSectionContent) : rawSectionContent;
 		const budget = sectionBudgets?.[name];
 		if (typeof budget === "number" && sectionContent.length > budget) {
 			sectionContent = sectionContent.slice(0, budget);
@@ -86,7 +88,10 @@ export function parseOutputSections(
 	if (lastEnd < content.length) {
 		remainingChunks.push(content.slice(lastEnd));
 	}
-	const remainingContent = remainingChunks.join("").trim();
+	const rawRemaining = remainingChunks.join("");
+	const remainingContent = (
+		unseal ? unseal(rawRemaining) : rawRemaining
+	).trim();
 	return { sections, remainingContent };
 }
 

@@ -1,5 +1,10 @@
 import { getLogger } from "./logger";
+import { getVault } from "./runtime/valueVault";
 import type { SourcePlugin } from "./sources/plugins";
+
+function posixSingleQuote(value: string): string {
+	return `'${value.replace(/'/g, "'\\''")}'`;
+}
 
 const log = getLogger("shell");
 
@@ -58,7 +63,7 @@ async function runShell(
 
 export const createShellPlugin = (): SourcePlugin => ({
 	name: "shell",
-	canContainTemplates: true,
+	canContainTemplates: false,
 	matches: (rawPath: string) => rawPath.startsWith(SHELL_PREFIX),
 
 	async resolve(ctx) {
@@ -69,7 +74,12 @@ export const createShellPlugin = (): SourcePlugin => ({
 			);
 		}
 
-		const script = parseShellInvocation(rawPath);
+		const rawScript = parseShellInvocation(rawPath);
+		const vault = getVault(config);
+		const script =
+			vault !== undefined && vault.hasToken(rawScript)
+				? vault.replaceQuotedOrBareTokens(rawScript, posixSingleQuote)
+				: rawScript;
 		const timeoutMs = config.shellTimeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
 		const { stdout, exitCode, stderr } = await runShell(script, timeoutMs);
 

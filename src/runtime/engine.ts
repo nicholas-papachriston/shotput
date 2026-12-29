@@ -22,7 +22,7 @@ import {
 	parseYamlFrontmatterObject,
 } from "../okf";
 import { interpolationStream } from "../runtime/interpolationStream";
-import { ensureVault } from "../runtime/valueVault";
+import { ensureVault, unsealWithConfig } from "../runtime/valueVault";
 import { registerBuiltins } from "../sources/registerBuiltins";
 import { formatMessages, parseOutputSections } from "../support/sections";
 import { consumeStreamToString } from "../support/streamUtils";
@@ -114,6 +114,7 @@ function extractDocumentMetadata(
 
 export async function runStreamingInternal(
 	config: ShotputConfig | ConfigWithCompiled,
+	options?: { keepSealed?: boolean },
 ): Promise<RunStreamingInternalResult> {
 	const cfg = config as ConfigWithCompiled;
 	ensureVault(cfg);
@@ -182,6 +183,7 @@ export async function runStreamingInternal(
 		undefined,
 		contentFullyEvaluated,
 		contentFullyEvaluated,
+		options?.keepSealed ?? false,
 	);
 
 	return {
@@ -194,18 +196,52 @@ export async function runStreamingInternal(
 	};
 }
 
+function applyOutputSections(
+	resultObject: ShotputOutput,
+	sectionSource: string,
+	outputMode: "sectioned" | "messages",
+	config: ShotputConfig,
+	unseal: (text: string) => string,
+): ShotputOutput {
+	const { sections, remainingContent } = parseOutputSections(
+		sectionSource,
+		config.sectionBudgets,
+		unseal,
+	);
+	if (outputMode === "sectioned") {
+		return {
+			...resultObject,
+			sections,
+			content: remainingContent || resultObject.content,
+		};
+	}
+	return {
+		...resultObject,
+		messages: formatMessages(sections, config.sectionRoles ?? {}),
+		content: remainingContent || resultObject.content,
+	};
+}
+
 async function runFull(
 	config: ShotputConfig | ConfigWithCompiled,
 ): Promise<ShotputOutput> {
 	const startTime = Date.now();
 	try {
+		const outputMode = config.outputMode ?? "flat";
+		const keepSealedForSections =
+			outputMode === "sectioned" || outputMode === "messages";
 		const { stream, metadata, documentFrontmatter, documentOkf } =
-			await runStreamingInternal(config);
-		const processedTemplate = await consumeStreamToString(stream);
+			await runStreamingInternal(config, {
+				keepSealed: keepSealedForSections,
+			});
+		const rawTemplate = await consumeStreamToString(stream);
+		const unseal = (text: string): string => unsealWithConfig(config, text);
+		const processedTemplate = keepSealedForSections
+			? unseal(rawTemplate)
+			: rawTemplate;
 		const resolvedMetadata = await metadata;
 		const duration = Date.now() - startTime;
 		const resultMetadata = resolvedMetadata.resultMetadata ?? [];
-		const outputMode = config.outputMode ?? "flat";
 		let resultObject: ShotputOutput = {
 			content: processedTemplate,
 			metadata: { duration, resultMetadata, outputMode },
@@ -221,6 +257,7 @@ async function runFull(
 		}
 
 		const postAssemblyHooks = getPostAssemblyHooks(config);
+		let sectionSource = keepSealedForSections ? rawTemplate : processedTemplate;
 		if (postAssemblyHooks.length > 0) {
 			const assemblyResult = await runPostAssemblyHooks(
 				{
@@ -249,27 +286,17 @@ async function runFull(
 				...resultObject,
 				content: assemblyResult.content,
 			};
+			sectionSource = assemblyResult.content;
 		}
 
 		if (outputMode === "sectioned" || outputMode === "messages") {
-			const { sections, remainingContent } = parseOutputSections(
-				resultObject.content ?? "",
-				config.sectionBudgets,
+			resultObject = applyOutputSections(
+				resultObject,
+				sectionSource,
+				outputMode,
+				config,
+				unseal,
 			);
-			if (outputMode === "sectioned") {
-				resultObject = {
-					...resultObject,
-					sections,
-					content: remainingContent || resultObject.content,
-				};
-			} else {
-				const sectionRoles = config.sectionRoles ?? {};
-				resultObject = {
-					...resultObject,
-					messages: formatMessages(sections, sectionRoles),
-					content: remainingContent || resultObject.content,
-				};
-			}
 		}
 
 		const preOutputHooks = getPreOutputHooks(config);

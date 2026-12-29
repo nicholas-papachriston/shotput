@@ -1,7 +1,8 @@
-import { dirname, join } from "node:path";
-import type { ShotputConfig } from "../../config";
+import { dirname } from "node:path";
+import { type ShotputConfig, createConfig } from "../../config";
 import { getLogger } from "../../logger";
 import { getVault } from "../../runtime/valueVault";
+import { validateRealPath } from "../../security";
 
 export type CompiledJinjaRenderer = (
 	ctx: Record<string, unknown>,
@@ -901,7 +902,9 @@ function renderNodes(
 				for (const [idx, argName] of node.args.entries()) {
 					child[argName] = args[idx];
 				}
-				return renderNodes(node.body, child, getExpr, seal);
+				// Macro return values are expression values (may be filtered, compared,
+				// indexed, or nested); sealing happens at the top-level output node.
+				return renderNodes(node.body, child, getExpr, identitySeal);
 			};
 			continue;
 		}
@@ -985,7 +988,16 @@ function aotExpr(expr: string): string {
 	return toJsExpr(trimmed);
 }
 
-function emitNodes(nodes: Node[], parts: string[]): void {
+function emitOutputNode(expr: string, parts: string[], inMacro: boolean): void {
+	const v = aotUniqueVar();
+	parts.push(
+		inMacro
+			? `{const ${v}=(${aotExpr(expr)});__out+=${v}==null?'':String(${v});}`
+			: `{const ${v}=(${aotExpr(expr)});__out+=${v}==null?'':__seal(String(${v}));}`,
+	);
+}
+
+function emitNodes(nodes: Node[], parts: string[], inMacro: boolean): void {
 	for (let ni = 0; ni < nodes.length; ni++) {
 		const node = nodes[ni];
 		if (node.kind === "text") {
@@ -996,10 +1008,7 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			}
 			parts.push(`__out+=${JSON.stringify(merged)};`);
 		} else if (node.kind === "output") {
-			const v = aotUniqueVar();
-			parts.push(
-				`{const ${v}=(${aotExpr(node.expr)});__out+=${v}==null?'':__seal(String(${v}));}`,
-			);
+			emitOutputNode(node.expr, parts, inMacro);
 		} else if (node.kind === "set") {
 			parts.push(`${node.name}=(${aotExpr(node.expr)});`);
 		} else if (node.kind === "if") {
@@ -1010,12 +1019,12 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 						? `if(__isTruthy(${aotExpr(branch.cond)})){`
 						: `else if(__isTruthy(${aotExpr(branch.cond)})){`,
 				);
-				emitNodes(branch.body, parts);
+				emitNodes(branch.body, parts, inMacro);
 				parts.push("}");
 			}
 			if (node.elseBody.length > 0) {
 				parts.push("else{");
-				emitNodes(node.elseBody, parts);
+				emitNodes(node.elseBody, parts, inMacro);
 				parts.push("}");
 			}
 		} else if (node.kind === "for") {
@@ -1024,7 +1033,7 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			parts.push(`{const ${iterVar}=__toArray(${aotExpr(node.iterableExpr)});`);
 			if (node.elseBody.length > 0) {
 				parts.push(`if(${iterVar}.length===0){`);
-				emitNodes(node.elseBody, parts);
+				emitNodes(node.elseBody, parts, inMacro);
 				parts.push("}else{");
 			}
 			parts.push(
@@ -1047,7 +1056,7 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			parts.push(
 				`var loop={index0:${idxVar},index:${idxVar}+1,first:${idxVar}===0,last:${idxVar}===${iterVar}.length-1,length:${iterVar}.length};`,
 			);
-			emitNodes(node.body, parts);
+			emitNodes(node.body, parts, inMacro);
 			parts.push("}");
 			if (node.elseBody.length > 0) {
 				parts.push("}");
@@ -1058,13 +1067,13 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			for (const assignment of node.assignments) {
 				parts.push(`var ${assignment.name}=(${aotExpr(assignment.expr)});`);
 			}
-			emitNodes(node.body, parts);
+			emitNodes(node.body, parts, inMacro);
 			parts.push("}");
 		} else if (node.kind === "macro") {
 			parts.push(
 				`var ${node.name}=function(${node.args.join(",")}){var __out='';`,
 			);
-			emitNodes(node.body, parts);
+			emitNodes(node.body, parts, true);
 			parts.push("return __out;};");
 		}
 	}
@@ -1074,7 +1083,7 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 	aotVarCounter = 0;
 	const parts: string[] = ["var __out='';"];
 	try {
-		emitNodes(ast, parts);
+		emitNodes(ast, parts, false);
 	} catch (error) {
 		log.warn(
 			`Failed to compile Jinja AOT nodes: ${error instanceof Error ? error.message : String(error)}`,
@@ -1163,10 +1172,14 @@ export async function resolveTemplateIncludes(
 	template: string,
 	templateDir: string,
 	depth = 0,
+	config?: ShotputConfig,
 ): Promise<string> {
 	if (depth >= MAX_INCLUDE_DEPTH || !template.includes("include")) {
 		return template;
 	}
+
+	const activeConfig =
+		config ?? createConfig({ allowedBasePaths: [templateDir] });
 
 	const matches: Array<{ index: number; length: number; path: string }> = [];
 	const re = new RegExp(INCLUDE_TAG_RE.source, "g");
@@ -1188,12 +1201,17 @@ export async function resolveTemplateIncludes(
 	for (let i = matches.length - 1; i >= 0; i--) {
 		const current = matches[i];
 		if (current === undefined) continue;
-		const filePath = join(templateDir, current.path);
+		const filePath = await validateRealPath(
+			activeConfig,
+			current.path,
+			templateDir,
+		);
 		const included = await Bun.file(filePath).text();
 		const resolved = await resolveTemplateIncludes(
 			included,
 			dirname(filePath),
 			depth + 1,
+			activeConfig,
 		);
 		result =
 			result.slice(0, current.index) +
@@ -1228,6 +1246,8 @@ export async function renderJinjaTemplate(
 	const resolvedTemplate = await resolveTemplateIncludes(
 		template,
 		config.templateDir,
+		0,
+		config,
 	);
 	return getCompiledJinjaRenderer(resolvedTemplate)(ctx, seal);
 }

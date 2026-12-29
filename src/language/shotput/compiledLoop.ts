@@ -1,12 +1,12 @@
 import type { ShotputConfig } from "../../config";
-import { sealWithConfig } from "../../runtime/valueVault";
+import { sealForceWithConfig, sealWithConfig } from "../../runtime/valueVault";
 import { ELSE_MARKER, type ParsedBlock, parseAllBlocks } from "./ruleBlocks";
 import {
 	type RuleContext,
 	evaluateCondition,
 	getArrayFromExpr,
 } from "./ruleConditions";
-import { getVariableValue } from "./variables";
+import { getVariableValue, isInsideShellPlaceholder } from "./variables";
 
 export type LoopVarKey =
 	| "item.name"
@@ -18,8 +18,8 @@ export type LoopVarKey =
 
 export type Segment =
 	| { kind: "literal"; value: string }
-	| { kind: "loopVar"; key: LoopVarKey }
-	| { kind: "variable"; path: string }
+	| { kind: "loopVar"; key: LoopVarKey; inShell?: boolean }
+	| { kind: "variable"; path: string; inShell?: boolean }
 	| {
 			kind: "conditional";
 			expr: string;
@@ -65,13 +65,15 @@ function parseLiteralRange(
 		}
 		const inner = (m[1] ?? "").trim();
 		const loopKind = m[2];
+		const inShell = isInsideShellPlaceholder(content, start + m.index);
 		if (loopKind !== undefined) {
 			segments.push({
 				kind: "loopVar",
 				key: loopKind as LoopVarKey,
+				inShell,
 			});
 		} else {
-			segments.push({ kind: "variable", path: inner });
+			segments.push({ kind: "variable", path: inner, inShell });
 		}
 		lastEnd = m.index + m[0].length;
 		m = VAR_LOOP_PLACEHOLDER.exec(slice);
@@ -245,13 +247,23 @@ export function renderSegments(
 		if (seg.kind === "literal") {
 			parts.push(seg.value);
 		} else if (seg.kind === "loopVar") {
-			parts.push(
-				loopState !== undefined
-					? sealWithConfig(config, resolveLoopVar(seg.key, loopState))
-					: "",
-			);
+			if (loopState !== undefined) {
+				const raw = resolveLoopVar(seg.key, loopState);
+				parts.push(
+					seg.inShell
+						? sealForceWithConfig(config, raw)
+						: sealWithConfig(config, raw),
+				);
+			} else {
+				parts.push("");
+			}
 		} else if (seg.kind === "variable") {
-			parts.push(sealWithConfig(config, getVariableValue(seg.path, config)));
+			const raw = getVariableValue(seg.path, config);
+			parts.push(
+				seg.inShell
+					? sealForceWithConfig(config, raw)
+					: sealWithConfig(config, raw),
+			);
 		} else if (seg.kind === "conditional") {
 			const chosen = evaluateCondition(seg.expr, ctx, seg.engine)
 				? seg.consequent

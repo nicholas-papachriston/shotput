@@ -23,8 +23,7 @@ const DEFAULT_ESTIMATE_LENGTH = 1024;
 export function createDbPlugin(options?: DbPluginOptions): SourcePlugin {
 	return {
 		name: "db",
-		// true so content is inlined; sync shotput() does not substitute literal placeholders
-		canContainTemplates: true,
+		canContainTemplates: false,
 		matches: (rawPath: string) =>
 			rawPath.startsWith(SQLITE_PREFIX) || rawPath.startsWith(REDIS_PREFIX),
 

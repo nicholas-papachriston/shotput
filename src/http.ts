@@ -1,8 +1,10 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type { ShotputConfig } from "./config";
 import { processContent } from "./content";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
-import { SecurityError, validateUrl } from "./security";
+import { SecurityError, isPrivateNetwork, validateUrl } from "./security";
 import { getCountFn } from "./tokens";
 
 const log = getLogger("http");
@@ -12,10 +14,41 @@ const CHARS_PER_TOKEN = 4;
 const MAX_HTTP_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+export type HostLookupFn = (
+	hostname: string,
+) => Promise<Array<{ address: string }>>;
+
+let hostLookupFn: HostLookupFn = (hostname) => lookup(hostname, { all: true });
+
+export function setHostLookupForTests(fn: HostLookupFn | null): void {
+	hostLookupFn = fn ?? ((hostname) => lookup(hostname, { all: true }));
+}
+
+async function validateResolvedHost(url: string): Promise<void> {
+	const hostname = new URL(url).hostname
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.+$/, "");
+	if (!hostname || isIP(hostname) !== 0) return;
+
+	let addresses: Array<{ address: string }>;
+	try {
+		addresses = await hostLookupFn(hostname);
+	} catch {
+		return;
+	}
+	for (const entry of addresses) {
+		if (isPrivateNetwork(entry.address)) {
+			throw new SecurityError(
+				`Access to private networks is not allowed: ${hostname} resolves to ${entry.address}`,
+			);
+		}
+	}
+}
+
 /**
  * Fetch an HTTP/HTTPS resource after validating `config.allowHttp`, protocol,
- * private-network restrictions, and `config.allowedDomains` before the initial
- * request and before every redirect hop.
+ * private-network restrictions (including DNS resolution), and
+ * `config.allowedDomains` before the initial request and before every redirect hop.
  */
 export async function safeFetch(
 	config: ShotputConfig,
@@ -27,6 +60,7 @@ export async function safeFetch(
 
 	for (let hops = 0; hops <= MAX_HTTP_REDIRECTS; hops++) {
 		validateUrl(config, currentUrl);
+		await validateResolvedHost(currentUrl);
 		const response = await fetch(currentUrl, {
 			...init,
 			method,

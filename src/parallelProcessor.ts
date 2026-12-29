@@ -6,7 +6,11 @@ import {
 import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "./hooks";
 import { getLogger } from "./logger";
 import { type TemplateTask, planTemplates } from "./parallelPlan";
-import { sealWithConfig } from "./runtime/valueVault";
+import {
+	getVault,
+	sealWithConfig,
+	unsealWithConfig,
+} from "./runtime/valueVault";
 import { Semaphore } from "./semaphore";
 import { getHandler } from "./sources/handlers";
 import { getMatchingPlugin } from "./sources/plugins";
@@ -140,8 +144,12 @@ export class ParallelProcessor {
 		const startTime = Date.now();
 
 		const countFnAsync = getCountFnAsync(this.config);
-		const lengthOf = async (text: string): Promise<number> =>
-			this.config.tokenizer ? await countFnAsync(text) : text.length;
+		const lengthOf = async (text: string): Promise<number> => {
+			const realText = unsealWithConfig(this.config, text);
+			return this.config.tokenizer
+				? await countFnAsync(realText)
+				: realText.length;
+		};
 
 		if (task.isCycle) {
 			const replacement = `[Cycle detected: ${task.path}]`;
@@ -178,9 +186,20 @@ export class ParallelProcessor {
 			if (task.needsCompression && this.config.compressor) {
 				const budget = task.compressionBudget ?? 0;
 				const unit = this.config.tokenizer ? "tokens" : "chars";
-				replacement = await Promise.resolve(
-					this.config.compressor(replacement, { maxBudget: budget, unit }),
+				const vault = getVault(this.config);
+				const hadToken = vault?.hasToken(replacement) ?? false;
+				const plainForCompressor = hadToken
+					? unsealWithConfig(this.config, replacement)
+					: replacement;
+				const compressed = await Promise.resolve(
+					this.config.compressor(plainForCompressor, {
+						maxBudget: budget,
+						unit,
+					}),
 				);
+				replacement = hadToken
+					? sealWithConfig(this.config, compressed)
+					: compressed;
 			}
 
 			const isError =
@@ -236,7 +255,27 @@ export class ParallelProcessor {
 		literalBox?: { literals: Map<string, string> },
 	): Promise<string> {
 		let replacement = processed.replacement;
-		if (task.type === TemplateType.Custom && literalBox) {
+		const vault = getVault(this.config);
+		const isBuiltInDataPlugin =
+			task.type === TemplateType.Custom &&
+			(() => {
+				const plugin = getMatchingPlugin(this.config, task.path);
+				return (
+					plugin !== undefined &&
+					!plugin.canContainTemplates &&
+					(plugin.name === "shell" || plugin.name === "db")
+				);
+			})();
+		const isSealedJinjaFormat =
+			task.type === TemplateType.Format &&
+			task.path.startsWith("jinja:") &&
+			(vault?.hasToken(replacement) ?? false);
+
+		if (
+			task.type === TemplateType.Custom &&
+			!isBuiltInDataPlugin &&
+			literalBox
+		) {
 			const plugin = getMatchingPlugin(this.config, task.path);
 			if (plugin && !plugin.canContainTemplates && replacement) {
 				const key = `${LITERAL_PLACEHOLDER_PREFIX}${literalBox.literals.size}__`;
@@ -246,10 +285,14 @@ export class ParallelProcessor {
 		}
 		const postSourceHooks = getPostResolveSourceHooks(this.config);
 		if (postSourceHooks.length > 0) {
+			const hookInput =
+				vault?.hasToken(replacement) === true
+					? unsealWithConfig(this.config, replacement)
+					: replacement;
 			const sourceResult = {
 				type: templateResult.type,
 				path: templateResult.path,
-				content: replacement,
+				content: hookInput,
 				remainingLength: maxLength - processed.length,
 				metadata: templateResult,
 			};
@@ -258,8 +301,14 @@ export class ParallelProcessor {
 				postSourceHooks,
 			);
 			replacement = afterHook.content;
+			if (isSealedJinjaFormat && replacement) {
+				replacement = sealWithConfig(this.config, replacement);
+			}
 		}
-		if (task.type === TemplateType.Http && replacement) {
+		if (
+			(task.type === TemplateType.Http || isBuiltInDataPlugin) &&
+			replacement
+		) {
 			replacement = sealWithConfig(this.config, replacement);
 		}
 		return replacement;
