@@ -10,6 +10,7 @@ import {
 	getCompiledJinjaRenderer,
 } from "./language/jinja/jinja";
 import { getLogger } from "./logger";
+import { getVault } from "./runtime/valueVault";
 import { SecurityError, validatePath } from "./security";
 import { parseJsonl } from "./support/jsonl";
 import { parseXml, xmlNodeToString } from "./support/xml";
@@ -77,7 +78,7 @@ function expandMd(content: string): string {
 
 function expandJinja(content: string, config: ShotputConfig): string {
 	const renderer = getCompiledJinjaRenderer(content);
-	return renderer(buildJinjaContext(config));
+	return renderer(buildJinjaContext(config), getVault(config)?.seal);
 }
 
 export const handleFormat = async (

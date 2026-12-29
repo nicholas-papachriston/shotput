@@ -4,6 +4,7 @@ import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "../hooks";
 import { evaluateRules } from "../language/shotput/rules";
 import type { OkfDocumentRef, OkfFrontmatter } from "../okf";
 import { TemplateType } from "../types";
+import { sealWithConfig } from "./valueVault";
 
 export const interpolationPattern = /\{\{([^}]+)\}\}/g;
 
@@ -150,6 +151,19 @@ export async function applyReplacement(
 			...handlerResult,
 			replacement,
 			operationResults: doReplace(currentResult, replacement),
+		};
+	}
+	if (templateType === TemplateType.Http) {
+		const sealed =
+			replacement != null ? sealWithConfig(config, replacement) : undefined;
+		const resultStr =
+			sealed != null
+				? doReplace(currentResult, sealed)
+				: effectiveHandlerResult.operationResults;
+		return {
+			result: resultStr,
+			remainingLength: effectiveHandlerResult.combinedRemainingCount,
+			metadata: [entry],
 		};
 	}
 	const afterRules = replacement ? evaluateRules(replacement, config) : "";

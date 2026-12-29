@@ -22,6 +22,7 @@ import {
 	parseYamlFrontmatterObject,
 } from "../okf";
 import { interpolationStream } from "../runtime/interpolationStream";
+import { ensureVault } from "../runtime/valueVault";
 import { registerBuiltins } from "../sources/registerBuiltins";
 import { formatMessages, parseOutputSections } from "../support/sections";
 import { consumeStreamToString } from "../support/streamUtils";
@@ -115,6 +116,7 @@ export async function runStreamingInternal(
 	config: ShotputConfig | ConfigWithCompiled,
 ): Promise<RunStreamingInternalResult> {
 	const cfg = config as ConfigWithCompiled;
+	ensureVault(cfg);
 	await ensureDirectoryExists(cfg.responseDir, cfg.templateDir);
 
 	let templateContent: string;

@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "./config";
+import { safeFetch } from "./http";
 import { getLogger } from "./logger";
 import type { TemplateTask } from "./parallelPlan";
 import type { Semaphore } from "./semaphore";
@@ -33,7 +34,10 @@ export async function estimateContentLength(
 			}
 
 			case TemplateType.Http: {
-				const response = await fetch(task.path, {
+				if (!config.allowHttp) {
+					return 0;
+				}
+				const response = await safeFetch(config, task.path, {
 					method: "HEAD",
 					signal: AbortSignal.timeout(config.httpTimeout),
 				});

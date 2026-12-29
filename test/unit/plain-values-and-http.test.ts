@@ -1,0 +1,351 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compileShotputTemplate, shotput } from "../../src";
+import { createConfig } from "../../src/config";
+import { runShotput } from "../../src/runtime/engine";
+import { interpolation } from "../../src/runtime/interpolation";
+import { consumeStreamToString } from "../../src/support/streamUtils";
+
+describe("plain text value handling and HTTP request gating", () => {
+	let server: ReturnType<typeof Bun.serve>;
+	let serverUrl: string;
+	let requestLog: Array<{ method: string; path: string }> = [];
+	let tempDir: string;
+	let sampleFile: string;
+
+	beforeAll(() => {
+		tempDir = mkdtempSync(join(tmpdir(), "shotput-plain-values-"));
+		sampleFile = join(tempDir, "sample.txt");
+		writeFileSync(sampleFile, "SAMPLE_FILE_BODY");
+		writeFileSync(join(tempDir, "child.md"), "Child says: {{context.title}}");
+		writeFileSync(join(tempDir, "part.jinja"), "Part: {{ title }}");
+
+		server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(req) {
+				const url = new URL(req.url);
+				requestLog.push({ method: req.method, path: url.pathname });
+				return new Response("LOCAL_SERVER_BODY", {
+					headers: { "content-length": "17" },
+				});
+			},
+		});
+		serverUrl = `http://127.0.0.1:${server.port}`;
+	});
+
+	afterAll(() => {
+		server.stop(true);
+		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it("keeps Shotput context, params, env, loop, and split-brace values as plain text", async () => {
+		requestLog = [];
+		const markerKey = "__shotput_plain_test_marker_1";
+		const g = globalThis as Record<string, unknown>;
+		delete g[markerKey];
+
+		const filePayload = `{{${sampleFile}}}`;
+		const httpPayload = `{{${serverUrl}/from-value}}`;
+		const shellPayload = "{{shell:printf '%s%s' SHELL _RAN}}";
+		const condPayload = `{{#if (globalThis.${markerKey} = true)}}COND_RAN{{/if}}`;
+
+		const tpl = [
+			"file={{context.file}}",
+			"nested={{context.nested.val}}",
+			"param={{params.p}}",
+			"env={{env.SHOTPUT_PLAIN_TEST_ENV}}",
+			"http={{context.http}}",
+			"shell={{context.shell}}",
+			"cond={{context.cond}}",
+			"split={{context.left}}{{context.right}}",
+			"adj={{{context.right}}",
+			"loop={{#each context.items}}[{{context.__loop.item}}|{{context.__loop.item.name}}]{{/each}}",
+			`included={{${join(tempDir, "child.md")}}}`,
+		].join("\n");
+
+		process.env["SHOTPUT_PLAIN_TEST_ENV"] = filePayload;
+		try {
+			const res = await runShotput({
+				template: tpl,
+				templateDir: tempDir,
+				allowedBasePaths: [tempDir],
+				allowShell: true,
+				allowHttp: false,
+				context: {
+					file: filePayload,
+					nested: { val: condPayload },
+					http: httpPayload,
+					shell: shellPayload,
+					cond: condPayload,
+					title: condPayload,
+					left: "{",
+					right: `{${sampleFile}}}`,
+					items: [filePayload, { name: condPayload }],
+				},
+				params: { p: filePayload },
+			});
+
+			expect(res.error).toBeUndefined();
+			const out = res.content ?? "";
+			expect(out).not.toContain("SAMPLE_FILE_BODY");
+			expect(out).not.toContain("SHELL_RAN");
+			expect(out).toContain(`file=${filePayload}`);
+			expect(out).toContain(`nested=${condPayload}`);
+			expect(out).toContain(`param=${filePayload}`);
+			expect(out).toContain(`env=${filePayload}`);
+			expect(out).toContain(`http=${httpPayload}`);
+			expect(out).toContain(`shell=${shellPayload}`);
+			expect(out).toContain(`cond=${condPayload}`);
+			expect(out).toContain(`split={{${sampleFile}}}`);
+			expect(out).toContain(`adj={{${sampleFile}}}`);
+			expect(out).toContain(`Child says: ${condPayload}`);
+			expect(g[markerKey]).toBeUndefined();
+			expect(requestLog).toHaveLength(0);
+		} finally {
+			delete process.env["SHOTPUT_PLAIN_TEST_ENV"];
+			delete g[markerKey];
+		}
+	});
+
+	it("keeps Jinja2 values plain across filters, loops, macros, includes, format refs, and compiled path", async () => {
+		requestLog = [];
+		const filePayload = `{{${sampleFile}}}`;
+		const httpPayload = `{{${serverUrl}/from-jinja}}`;
+		const shellPayload = "{{shell:printf '%s%s' JINJA _RAN}}";
+
+		const tpl = [
+			"{% macro show(v) %}[{{ v }}]{% endmacro %}",
+			"direct={{ title }}",
+			"filter={{ title | trim }}",
+			"macro={{ show(shellVal) }}",
+			"loop={% for x in items %}{{ x }}{% endfor %}",
+			"inc={% include './part.jinja' %}",
+			"http={{ httpVal }}",
+		].join("\n");
+
+		const ctx = {
+			title: ` ${filePayload} `,
+			shellVal: shellPayload,
+			httpVal: httpPayload,
+			items: [filePayload, shellPayload],
+		};
+
+		const res = await shotput()
+			.templateSyntax("jinja2")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.allowHttp(false)
+			.template(tpl)
+			.context(ctx)
+			.run();
+
+		expect(res.error).toBeUndefined();
+		const out = res.content ?? "";
+		expect(out).not.toContain("SAMPLE_FILE_BODY");
+		expect(out).not.toContain("JINJA_RAN");
+		expect(out).toContain(`direct= ${filePayload} `);
+		expect(out).toContain(`filter=${filePayload}`);
+		expect(out).toContain(`macro=[${shellPayload}]`);
+		expect(out).toContain(`Part:  ${filePayload} `);
+		expect(out).toContain(`http=${httpPayload}`);
+		expect(requestLog).toHaveLength(0);
+
+		// Compiled Jinja2 template path
+		const compiled = compileShotputTemplate("val={{ title }}", {
+			templateSyntax: "jinja2",
+			templateDir: tempDir,
+			allowedBasePaths: [tempDir],
+			allowShell: true,
+		});
+		const compiledRes = await compiled
+			.with({ context: { title: filePayload } })
+			.run();
+		expect(compiledRes.content).toBe(`val=${filePayload}`);
+
+		// Format {{jinja:...}} path
+		const formatRes = await shotput()
+			.template(`{{jinja:${join(tempDir, "part.jinja")}}}`)
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.context({ title: filePayload })
+			.run();
+		expect(formatRes.content).toBe(`Part: ${filePayload}`);
+	});
+
+	it("keeps values plain in compiled Shotput templates, stream(), streamSegments(), hooks, and direct interpolation()", async () => {
+		const filePayload = `{{${sampleFile}}}`;
+
+		// compileShotputTemplate (Shotput syntax)
+		const compiled = compileShotputTemplate("v={{context.v}}", {
+			templateDir: tempDir,
+			allowedBasePaths: [tempDir],
+		});
+		const compiledOut = await compiled
+			.with({ context: { v: filePayload } })
+			.run();
+		expect(compiledOut.content).toBe(`v=${filePayload}`);
+
+		// stream()
+		const streamOut = await shotput()
+			.template("s={{context.v}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.context({ v: filePayload })
+			.stream();
+		expect(await consumeStreamToString(streamOut.stream)).toBe(
+			`s=${filePayload}`,
+		);
+
+		// streamSegments()
+		const segOut = await shotput()
+			.template("seg={{context.v}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.context({ v: filePayload })
+			.streamSegments();
+		expect(await consumeStreamToString(segOut.stream)).toBe(
+			`seg=${filePayload}`,
+		);
+
+		// hooks see unsealed plain text after template resolution
+		let hookSaw = "";
+		const hookOut = await shotput()
+			.template("h={{context.v}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.context({ v: filePayload })
+			.hooks({
+				postAssembly: (r) => {
+					hookSaw = r.content;
+					return r;
+				},
+			})
+			.run();
+		expect(hookSaw).toBe(`h=${filePayload}`);
+		expect(hookOut.content).toBe(`h=${filePayload}`);
+
+		// direct interpolation()
+		const cfg = createConfig({
+			templateDir: tempDir,
+			allowedBasePaths: [tempDir],
+			context: { v: filePayload },
+		});
+		const direct = await interpolation("d={{context.v}}", cfg, tempDir);
+		expect(direct.processedTemplate).toBe(`d=${filePayload}`);
+	});
+
+	it("never treats fetched web content as a template", async () => {
+		const markerKey = "__shotput_http_body_marker";
+		const g = globalThis as Record<string, unknown>;
+		delete g[markerKey];
+
+		const remoteBody = `Page: {{${sampleFile}}} {{#if (globalThis.${markerKey} = true)}}HTTP_COND{{/if}} {{context.secret}}`;
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = (async (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		) => {
+			const url = typeof input === "string" ? input : input.toString();
+			if (url === "https://example.com/page") {
+				if (init?.method === "HEAD") {
+					return new Response(null, {
+						status: 200,
+						headers: { "content-length": String(remoteBody.length) },
+					});
+				}
+				return new Response(remoteBody, { status: 200 });
+			}
+			return origFetch(input, init);
+		}) as typeof fetch;
+
+		try {
+			const res = await shotput()
+				.template("{{https://example.com/page}}")
+				.templateDir(tempDir)
+				.allowedBasePaths([tempDir])
+				.allowHttp(true)
+				.allowedDomains(["example.com"])
+				.context({ secret: "TOP_SECRET" })
+				.run();
+
+			expect(res.error).toBeUndefined();
+			expect(res.content).toBe(remoteBody);
+			expect(res.content).not.toContain("SAMPLE_FILE_BODY");
+			expect(res.content).not.toContain("TOP_SECRET");
+			expect(g[markerKey]).toBeUndefined();
+		} finally {
+			globalThis.fetch = origFetch;
+			delete g[markerKey];
+		}
+	});
+
+	it("makes zero HTTP requests (HEAD or GET) when HTTP is off, domain is disallowed, or address is private, with planning on or off", async () => {
+		for (const planning of [true, false]) {
+			// 1. allowHttp(false)
+			requestLog = [];
+			await shotput()
+				.template(`{{${serverUrl}/http-off}}`)
+				.allowHttp(false)
+				.enableContentLengthPlanning(planning)
+				.run();
+			expect(requestLog).toHaveLength(0);
+
+			// 2. private address with allowHttp(true)
+			requestLog = [];
+			await shotput()
+				.template(`{{${serverUrl}/private-addr}}`)
+				.allowHttp(true)
+				.enableContentLengthPlanning(planning)
+				.run();
+			expect(requestLog).toHaveLength(0);
+
+			// 3. domain not on allowedDomains
+			requestLog = [];
+			await shotput()
+				.template(`{{${serverUrl}/not-allowed}}`)
+				.allowHttp(true)
+				.allowedDomains(["example.com"])
+				.enableContentLengthPlanning(planning)
+				.run();
+			expect(requestLog).toHaveLength(0);
+		}
+	});
+
+	it("validates redirect targets before following them on both HEAD planning and GET", async () => {
+		requestLog = [];
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = (async (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		) => {
+			const url = typeof input === "string" ? input : input.toString();
+			if (url === "https://example.com/redir") {
+				return new Response(null, {
+					status: 302,
+					headers: { location: `${serverUrl}/redirect-target` },
+				});
+			}
+			return origFetch(input, init);
+		}) as typeof fetch;
+
+		try {
+			const res = await shotput()
+				.template("{{https://example.com/redir}}")
+				.allowHttp(true)
+				.allowedDomains(["example.com"])
+				.enableContentLengthPlanning(true)
+				.run();
+
+			expect(res.content).toContain(
+				"[Security Error: Access to private networks is not allowed: 127.0.0.1]",
+			);
+			expect(requestLog).toHaveLength(0);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+});

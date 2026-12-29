@@ -18,6 +18,7 @@ import {
 	mapInterpolationMetadata,
 	resolveNestedInclusionBase,
 } from "./interpolationCore";
+import { ensureVault, unsealWithConfig } from "./valueVault";
 
 const log = getLogger("interpolation");
 
@@ -63,11 +64,14 @@ function applyRootLiterals(
 	text: string,
 	depth: number,
 	literalBox: LiteralBox | undefined,
+	config?: ShotputConfig,
 ): string {
 	if (depth !== 0) return text;
-	if (literalBox === undefined) return text;
-	if (literalBox.literals.size === 0) return text;
-	return substituteLiterals(text, literalBox.literals);
+	let out = text;
+	if (literalBox !== undefined && literalBox.literals.size > 0) {
+		out = substituteLiterals(out, literalBox.literals);
+	}
+	return config !== undefined ? unsealWithConfig(config, out) : out;
 }
 
 function emptyMatchResult(
@@ -75,12 +79,14 @@ function emptyMatchResult(
 	remainingLength: number,
 	depth: number,
 	literalBox: LiteralBox | undefined,
+	config?: ShotputConfig,
 ): InterpolationResults {
 	return {
 		processedTemplate: applyRootLiterals(
 			contentAfterVariables,
 			depth,
 			literalBox,
+			config,
 		),
 		remainingLength,
 	};
@@ -131,6 +137,7 @@ async function interpolateNested(
 				nestedResults.processedTemplate,
 				depth,
 				resolvedLiteralBox,
+				config,
 			),
 			resultMetadata: [
 				...currentMetadata,
@@ -157,6 +164,7 @@ export const interpolation = async (
 ): Promise<InterpolationResults> => {
 	if (depth === 0) {
 		clearStatCache();
+		ensureVault(config);
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
 	const contentAfterVariables = evaluateInterpolationContent(
@@ -175,13 +183,14 @@ export const interpolation = async (
 			remainingLength,
 			depth,
 			resolvedLiteralBox,
+			effectiveConfig,
 		);
 	}
 
-	const maxDepth = config.maxNestingDepth;
+	const maxDepth = effectiveConfig.maxNestingDepth;
 
 	log.info(`Processing (depth ${depth}/${maxDepth})`);
-	const processor = new ParallelProcessor(config);
+	const processor = new ParallelProcessor(effectiveConfig);
 	const {
 		content: processedContent,
 		metadata,
@@ -213,6 +222,7 @@ export const interpolation = async (
 				processedTemplate.trim(),
 				depth,
 				resolvedLiteralBox,
+				effectiveConfig,
 			),
 			resultMetadata: currentMetadata,
 			remainingLength: finalRemainingLength,
@@ -223,7 +233,7 @@ export const interpolation = async (
 	if (moreMatches && depth < maxDepth && finalRemainingLength > 0) {
 		return interpolateNested(
 			processedTemplate,
-			config,
+			effectiveConfig,
 			currentMetadata,
 			basePath,
 			depth,
@@ -238,6 +248,7 @@ export const interpolation = async (
 			processedTemplate.trim(),
 			depth,
 			resolvedLiteralBox,
+			effectiveConfig,
 		),
 		resultMetadata: currentMetadata,
 		remainingLength: finalRemainingLength,

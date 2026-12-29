@@ -15,6 +15,7 @@ import {
 	mapInterpolationMetadata,
 	resolveNestedInclusionBase,
 } from "./interpolationCore";
+import { ensureVault, unsealWithConfig } from "./valueVault";
 
 const log = getLogger("interpolationStream");
 
@@ -47,8 +48,11 @@ export function interpolationStream(
 ): InterpolationStreamResult {
 	if (depth === 0) {
 		clearStatCache();
+		ensureVault(config);
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
+	const unsealOut = (chunk: string): string =>
+		depth === 0 ? unsealWithConfig(effectiveConfig, chunk) : chunk;
 	const contentAfterVariables = evaluateInterpolationContent(
 		content,
 		effectiveConfig,
@@ -66,7 +70,7 @@ export function interpolationStream(
 	if (matchEntries.length === 0) {
 		const stream = new ReadableStream<string>({
 			start(controller) {
-				controller.enqueue(contentAfterVariables);
+				controller.enqueue(unsealOut(contentAfterVariables));
 				controller.close();
 			},
 		});
@@ -161,14 +165,14 @@ export function interpolationStream(
 				try {
 					const nested = await interpolation(
 						processedTemplate,
-						config,
+						effectiveConfig,
 						inclusionBase,
 						depth + 1,
 						finalRemainingLength,
 						expandingPaths,
 						resolvedLiteralBox,
 					);
-					controller.enqueue(nested.processedTemplate);
+					controller.enqueue(unsealOut(nested.processedTemplate));
 					currentMetadata = [
 						...currentMetadata,
 						...(nested.resultMetadata ?? []),
@@ -179,15 +183,19 @@ export function interpolationStream(
 						expandingPaths.delete(p);
 					}
 				}
+			} else if (parallelResult.replacementsNeedRulesAndVars) {
+				controller.enqueue(unsealOut(processedTemplate));
 			} else {
 				for (const segment of bufferedSegments) {
-					controller.enqueue(segment);
+					controller.enqueue(unsealOut(segment));
 				}
-				controller.enqueue(pendingSuffix);
+				controller.enqueue(unsealOut(pendingSuffix));
 			}
+		} else if (parallelResult.replacementsNeedRulesAndVars) {
+			controller.enqueue(unsealOut(processedTemplate));
 		} else {
 			for (const segment of bufferedSegments) {
-				controller.enqueue(segment);
+				controller.enqueue(unsealOut(segment));
 			}
 		}
 

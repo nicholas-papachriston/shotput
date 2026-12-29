@@ -71,26 +71,37 @@ export const validatePath = (
  * Checks if a hostname belongs to a private network.
  */
 const isPrivateNetwork = (hostname: string): boolean => {
-	// Check for localhost
+	const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+
+	// Check for localhost and loopback
 	if (
-		hostname === "localhost" ||
-		hostname === "127.0.0.1" ||
-		hostname === "::1"
+		host === "localhost" ||
+		host.endsWith(".localhost") ||
+		host === "0.0.0.0" ||
+		host === "::1" ||
+		host === "::"
 	) {
 		return true;
 	}
 
-	// Check for private IP ranges
+	// Check for private/loopback/link-local IP ranges
 	const privateRanges = [
+		/^127\./,
+		/^0\./,
 		/^10\./,
 		/^172\.(1[6-9]|2[0-9]|3[0-1])\./,
 		/^192\.168\./,
 		/^169\.254\./, // link-local
-		/^fc00:/, // IPv6 unique local
-		/^fe80:/, // IPv6 link-local
+		/^::ffff:127\./, // IPv4-mapped loopback
+		/^::ffff:10\./,
+		/^::ffff:192\.168\./,
+		/^::ffff:169\.254\./,
+		/^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./,
+		/^f[cd][0-9a-f]{0,2}:/, // IPv6 unique local (fc00::/7)
+		/^fe[89ab][0-9a-f]:/, // IPv6 link-local (fe80::/10)
 	];
 
-	return privateRanges.some((range) => range.test(hostname));
+	return privateRanges.some((range) => range.test(host));
 };
 
 /**

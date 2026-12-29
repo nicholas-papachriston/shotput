@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "../../config";
+import { sealWithConfig } from "../../runtime/valueVault";
 
 const CACHE_CAP = 20_000;
 
@@ -154,14 +155,16 @@ export function substituteLoopVariables(
 		COMBINED_LOOP_VAR_PLACEHOLDER,
 		(_match: string, inner: string, loopKind?: string) => {
 			if (loopKind !== undefined) {
-				if (loopKind === "item.name") return nameVal;
-				if (loopKind === "item.value") return valueVal;
-				if (loopKind === "index") return indexVal;
-				if (loopKind === "item") return itemVal;
-				if (loopKind === "first") return String(loopState?.first ?? false);
-				if (loopKind === "last") return String(loopState?.last ?? false);
+				if (loopKind === "item.name") return sealWithConfig(config, nameVal);
+				if (loopKind === "item.value") return sealWithConfig(config, valueVal);
+				if (loopKind === "index") return sealWithConfig(config, indexVal);
+				if (loopKind === "item") return sealWithConfig(config, itemVal);
+				if (loopKind === "first")
+					return sealWithConfig(config, String(loopState?.first ?? false));
+				if (loopKind === "last")
+					return sealWithConfig(config, String(loopState?.last ?? false));
 			}
-			return getVariableValue(inner, config);
+			return sealWithConfig(config, getVariableValue(inner, config));
 		},
 	);
 }
@@ -176,6 +179,6 @@ export function substituteVariables(
 	config: ShotputConfig,
 ): string {
 	return content.replace(VARIABLE_PLACEHOLDER, (_, inner: string) =>
-		getVariableValue(inner, config),
+		sealWithConfig(config, getVariableValue(inner, config)),
 	);
 }

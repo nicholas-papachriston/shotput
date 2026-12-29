@@ -1,8 +1,14 @@
 import { dirname, join } from "node:path";
 import type { ShotputConfig } from "../../config";
 import { getLogger } from "../../logger";
+import { getVault } from "../../runtime/valueVault";
 
-export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
+export type CompiledJinjaRenderer = (
+	ctx: Record<string, unknown>,
+	seal?: (value: string) => string,
+) => string;
+
+const identitySeal = (value: string): string => value;
 
 const COMPILED_CACHE_CAP = 256;
 const compiledTemplateCache = new Map<string, CompiledTemplate>();
@@ -864,6 +870,7 @@ function renderNodes(
 	nodes: Node[],
 	scope: ExprScope,
 	getExpr: (expr: string) => CompiledExpr,
+	seal: (value: string) => string,
 ): string {
 	let out = "";
 	for (const node of nodes) {
@@ -873,7 +880,7 @@ function renderNodes(
 		}
 		if (node.kind === "output") {
 			const val = getExpr(node.expr)(scope);
-			out += val == null ? "" : String(val);
+			out += val == null ? "" : seal(String(val));
 			continue;
 		}
 		if (node.kind === "set") {
@@ -885,7 +892,7 @@ function renderNodes(
 			for (const assignment of node.assignments) {
 				child[assignment.name] = getExpr(assignment.expr)(child);
 			}
-			out += renderNodes(node.body, child, getExpr);
+			out += renderNodes(node.body, child, getExpr, seal);
 			continue;
 		}
 		if (node.kind === "macro") {
@@ -894,7 +901,7 @@ function renderNodes(
 				for (const [idx, argName] of node.args.entries()) {
 					child[argName] = args[idx];
 				}
-				return renderNodes(node.body, child, getExpr);
+				return renderNodes(node.body, child, getExpr, seal);
 			};
 			continue;
 		}
@@ -902,20 +909,20 @@ function renderNodes(
 			let rendered = false;
 			for (const branch of node.branches) {
 				if (isTruthy(getExpr(branch.cond)(scope))) {
-					out += renderNodes(branch.body, Object.create(scope), getExpr);
+					out += renderNodes(branch.body, Object.create(scope), getExpr, seal);
 					rendered = true;
 					break;
 				}
 			}
 			if (!rendered) {
-				out += renderNodes(node.elseBody, Object.create(scope), getExpr);
+				out += renderNodes(node.elseBody, Object.create(scope), getExpr, seal);
 			}
 			continue;
 		}
 		if (node.kind === "for") {
 			const iterable = toArray(getExpr(node.iterableExpr)(scope));
 			if (iterable.length === 0) {
-				out += renderNodes(node.elseBody, Object.create(scope), getExpr);
+				out += renderNodes(node.elseBody, Object.create(scope), getExpr, seal);
 				continue;
 			}
 			for (const item of iterable) {
@@ -929,7 +936,7 @@ function renderNodes(
 						child[key] = tuple[idx];
 					}
 				}
-				out += renderNodes(node.body, child, getExpr);
+				out += renderNodes(node.body, child, getExpr, seal);
 			}
 		}
 	}
@@ -991,7 +998,7 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 		} else if (node.kind === "output") {
 			const v = aotUniqueVar();
 			parts.push(
-				`{const ${v}=(${aotExpr(node.expr)});__out+=${v}==null?'':String(${v});}`,
+				`{const ${v}=(${aotExpr(node.expr)});__out+=${v}==null?'':__seal(String(${v}));}`,
 			);
 		} else if (node.kind === "set") {
 			parts.push(`${node.name}=(${aotExpr(node.expr)});`);
@@ -1082,6 +1089,7 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 			"__toArray",
 			"__applyFilter",
 			"__applyTest",
+			"__seal",
 			"scope",
 			`with(scope){${code}}`,
 		) as (
@@ -1089,12 +1097,13 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 			ta: typeof toArray,
 			af: typeof applyFilter,
 			at: typeof applyTest,
+			sl: (value: string) => string,
 			s: ExprScope,
 		) => string;
-		return (ctx) => {
+		return (ctx, seal = identitySeal) => {
 			const scope = Object.create(null) as ExprScope;
 			for (const k in ctx) scope[k] = ctx[k];
-			return fn(isTruthy, toArray, applyFilter, applyTest, scope);
+			return fn(isTruthy, toArray, applyFilter, applyTest, seal, scope);
 		};
 	} catch (error) {
 		log.warn(
@@ -1128,10 +1137,10 @@ function compileTemplate(template: string): CompiledTemplate {
 		globalCompiledExprCache.set(expr, compiled);
 		return compiled;
 	};
-	const render: CompiledJinjaRenderer = (ctx) => {
+	const render: CompiledJinjaRenderer = (ctx, seal = identitySeal) => {
 		const scope = Object.create(null) as ExprScope;
 		for (const [k, v] of Object.entries(ctx)) scope[k] = v;
-		return renderNodes(ast, scope, getExpr);
+		return renderNodes(ast, scope, getExpr, seal);
 	};
 	return { ast, render };
 }
@@ -1212,12 +1221,13 @@ export async function renderJinjaTemplate(
 	precompiled?: CompiledJinjaRenderer,
 ): Promise<string> {
 	const ctx = buildJinjaContext(config);
+	const seal = getVault(config)?.seal;
 	if (precompiled !== undefined) {
-		return precompiled(ctx);
+		return precompiled(ctx, seal);
 	}
 	const resolvedTemplate = await resolveTemplateIncludes(
 		template,
 		config.templateDir,
 	);
-	return getCompiledJinjaRenderer(resolvedTemplate)(ctx);
+	return getCompiledJinjaRenderer(resolvedTemplate)(ctx, seal);
 }

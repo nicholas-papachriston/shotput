@@ -6,6 +6,7 @@ import {
 	inclusionBasePathFor,
 	interpolationPattern,
 } from "./interpolationApply";
+import { copyVault } from "./valueVault";
 
 export type InterpolationMetaEntry = ResultMetadataEntry;
 
@@ -14,10 +15,12 @@ export function createEffectiveConfig(
 	mergeContext?: Record<string, unknown>,
 ): ShotputConfig {
 	if (!mergeContext) return config;
-	return {
+	const merged: ShotputConfig = {
 		...config,
 		context: { ...(config.context ?? {}), ...mergeContext },
 	};
+	copyVault(config, merged);
+	return merged;
 }
 
 export function evaluateInterpolationContent(

@@ -6,6 +6,7 @@ import {
 import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "./hooks";
 import { getLogger } from "./logger";
 import { type TemplateTask, planTemplates } from "./parallelPlan";
+import { sealWithConfig } from "./runtime/valueVault";
 import { Semaphore } from "./semaphore";
 import { getHandler } from "./sources/handlers";
 import { getMatchingPlugin } from "./sources/plugins";
@@ -257,6 +258,9 @@ export class ParallelProcessor {
 				postSourceHooks,
 			);
 			replacement = afterHook.content;
+		}
+		if (task.type === TemplateType.Http && replacement) {
+			replacement = sealWithConfig(this.config, replacement);
 		}
 		return replacement;
 	}

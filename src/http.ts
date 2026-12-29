@@ -9,6 +9,55 @@ const log = getLogger("http");
 
 /** When tokenizer is set, remainingLength is in tokens; use this for char budget. */
 const CHARS_PER_TOKEN = 4;
+const MAX_HTTP_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Fetch an HTTP/HTTPS resource after validating `config.allowHttp`, protocol,
+ * private-network restrictions, and `config.allowedDomains` before the initial
+ * request and before every redirect hop.
+ */
+export async function safeFetch(
+	config: ShotputConfig,
+	initialUrl: string,
+	init: RequestInit = {},
+): Promise<Response> {
+	let currentUrl = initialUrl;
+	let method = init.method;
+
+	for (let hops = 0; hops <= MAX_HTTP_REDIRECTS; hops++) {
+		validateUrl(config, currentUrl);
+		const response = await fetch(currentUrl, {
+			...init,
+			method,
+			redirect: "manual",
+		});
+
+		if (!REDIRECT_STATUSES.has(response.status)) {
+			return response;
+		}
+
+		const location = response.headers.get("location");
+		if (!location) {
+			return response;
+		}
+
+		if (hops === MAX_HTTP_REDIRECTS) {
+			throw new SecurityError(
+				`Too many HTTP redirects (max ${MAX_HTTP_REDIRECTS}) for ${initialUrl}`,
+			);
+		}
+
+		currentUrl = new URL(location, currentUrl).toString();
+		if (response.status === 303 && method && method.toUpperCase() !== "HEAD") {
+			method = "GET";
+		}
+	}
+
+	throw new SecurityError(
+		`Too many HTTP redirects (max ${MAX_HTTP_REDIRECTS}) for ${initialUrl}`,
+	);
+}
 
 async function readHttpBodyStream(
 	response: Response,
@@ -77,9 +126,7 @@ export const handleHttp = async (
 	log.info(`Handling HTTP request: ${path}`);
 
 	try {
-		validateUrl(config, path);
-
-		const response = await fetch(path, {
+		const response = await safeFetch(config, path, {
 			signal: AbortSignal.timeout(config.httpTimeout),
 		});
 

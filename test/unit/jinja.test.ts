@@ -32,15 +32,23 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("A B ");
 	});
 
-	it("allows shotput interpolation after jinja rendering", async () => {
-		const out = await shotput()
+	it("allows shotput interpolation from literal template text while keeping context values plain", async () => {
+		const rawOut = await shotput()
+			.templateSyntax("jinja2")
+			.allowedBasePaths([process.cwd()])
+			.templateDir(process.cwd())
+			.template("{% raw %}{{test/fixtures/test.txt}}{% endraw %}")
+			.run();
+		expect(rawOut.content).toContain("Hello World");
+
+		const valueOut = await shotput()
 			.templateSyntax("jinja2")
 			.allowedBasePaths([process.cwd()])
 			.templateDir(process.cwd())
 			.template("{{ includePath }}")
 			.context({ includePath: "{{test/fixtures/test.txt}}" })
 			.run();
-		expect(out.content).toContain("Hello World");
+		expect(valueOut.content).toBe("{{test/fixtures/test.txt}}");
 	});
 
 	it("auto-detects jinja mode from .jinja templateFile", async () => {

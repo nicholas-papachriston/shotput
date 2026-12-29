@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "../../config";
+import { sealWithConfig } from "../../runtime/valueVault";
 import { ELSE_MARKER, type ParsedBlock, parseAllBlocks } from "./ruleBlocks";
 import {
 	type RuleContext,
@@ -245,10 +246,12 @@ export function renderSegments(
 			parts.push(seg.value);
 		} else if (seg.kind === "loopVar") {
 			parts.push(
-				loopState !== undefined ? resolveLoopVar(seg.key, loopState) : "",
+				loopState !== undefined
+					? sealWithConfig(config, resolveLoopVar(seg.key, loopState))
+					: "",
 			);
 		} else if (seg.kind === "variable") {
-			parts.push(getVariableValue(seg.path, config));
+			parts.push(sealWithConfig(config, getVariableValue(seg.path, config)));
 		} else if (seg.kind === "conditional") {
 			const chosen = evaluateCondition(seg.expr, ctx, seg.engine)
 				? seg.consequent
