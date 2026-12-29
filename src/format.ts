@@ -143,7 +143,7 @@ export const handleFormat = async (
 			used < replacement.length ? replacement.slice(0, used) : replacement;
 
 		return {
-			operationResults: result.replace(match, truncated),
+			operationResults: result.replace(match, () => truncated),
 			combinedRemainingCount: remainingLength - used,
 			replacement: truncated,
 		};

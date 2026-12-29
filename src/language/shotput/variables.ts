@@ -2,7 +2,8 @@ import type { ShotputConfig } from "../../config";
 import { sealForceWithConfig, sealWithConfig } from "../../runtime/valueVault";
 
 /**
- * Returns true if `offset` lies inside an unclosed `{{shell:...` placeholder.
+ * Returns true if `offset` lies inside an unclosed `{{shell:...` placeholder,
+ * accounting for nested `{{...}}` variable placeholders inside the command.
  */
 export function isInsideShellPlaceholder(
 	content: string,
@@ -10,8 +11,25 @@ export function isInsideShellPlaceholder(
 ): boolean {
 	const shellStart = content.lastIndexOf("{{shell:", offset);
 	if (shellStart === -1) return false;
-	const closeAfter = content.indexOf("}}", shellStart + 8);
-	return closeAfter === -1 || closeAfter >= offset;
+	let depth = 1;
+	let i = shellStart + 2;
+	while (i < offset) {
+		const ch = content.charCodeAt(i);
+		const next = content.charCodeAt(i + 1);
+		if (ch === 123 && next === 123) {
+			depth++;
+			i += 2;
+			continue;
+		}
+		if (ch === 125 && next === 125) {
+			depth--;
+			if (depth === 0) return false;
+			i += 2;
+			continue;
+		}
+		i++;
+	}
+	return depth > 0;
 }
 
 const CACHE_CAP = 20_000;

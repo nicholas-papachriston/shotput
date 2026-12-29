@@ -59,7 +59,7 @@ export const handleCustomSource = async (
 		}
 
 		return {
-			operationResults: result.replace(match, processed.content),
+			operationResults: result.replace(match, () => processed.content),
 			combinedRemainingCount: processed.remainingLength,
 			replacement: processed.content,
 			mergeContext: resolution.mergeContext,

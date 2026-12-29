@@ -33,8 +33,13 @@ async function validateResolvedHost(url: string): Promise<void> {
 	let addresses: Array<{ address: string }>;
 	try {
 		addresses = await hostLookupFn(hostname);
-	} catch {
-		return;
+	} catch (error) {
+		throw new SecurityError(
+			`Failed to resolve hostname ${hostname}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (addresses.length === 0) {
+		throw new SecurityError(`Hostname resolved to no addresses: ${hostname}`);
 	}
 	for (const entry of addresses) {
 		if (isPrivateNetwork(entry.address)) {
@@ -208,7 +213,7 @@ export const handleHttp = async (
 		}
 
 		return {
-			operationResults: result.replace(match, content),
+			operationResults: result.replace(match, () => content),
 			combinedRemainingCount,
 			replacement: content,
 		};

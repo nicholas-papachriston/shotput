@@ -519,4 +519,84 @@ describe("plain text value handling and HTTP request gating", () => {
 			globalThis.fetch = origFetch;
 		}
 	});
+
+	it("passes multiple and partially quoted shell values through env bindings without re-parsing", async () => {
+		const multiRes = await shotput()
+			.template("{{shell:printf '%s|%s' {{context.first}} {{context.second}}}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ first: "one; echo X", second: "$(echo Y)" })
+			.run();
+		expect(multiRes.error).toBeUndefined();
+		expect(multiRes.content).toBe("one; echo X|$(echo Y)");
+
+		const dblRes = await shotput()
+			.template("{{shell:printf '%s' \"hello {{context.name}}\"}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ name: 'world"; echo BAD #' })
+			.run();
+		expect(dblRes.error).toBeUndefined();
+		expect(dblRes.content).toBe('hello world"; echo BAD #');
+
+		const sglRes = await shotput()
+			.template("{{shell:printf '%s' 'hello {{context.name}}'}}")
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.allowShell(true)
+			.context({ name: "world'; echo BAD #" })
+			.run();
+		expect(sglRes.error).toBeUndefined();
+		expect(sglRes.content).toBe("hello world'; echo BAD #");
+	});
+
+	it("blocks IPv4-mapped IPv6 addresses and refuses requests when host lookup fails", async () => {
+		const fetchCalls: string[] = [];
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = (async (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		) => {
+			const url = typeof input === "string" ? input : input.toString();
+			fetchCalls.push(`${init?.method ?? "GET"} ${url}`);
+			return new Response("OK", { status: 200 });
+		}) as typeof fetch;
+
+		setHostLookupForTests(async () => {
+			throw new Error("ENOTFOUND");
+		});
+
+		try {
+			for (const mapped of [
+				"http://[::ffff:127.0.0.1]/a",
+				"http://[::ffff:10.0.0.1]/b",
+				"http://[::ffff:169.254.169.254]/c",
+				"https://unresolvable.example.com/d",
+			]) {
+				const res = await shotput()
+					.template(`{{${mapped}}}`)
+					.allowHttp(true)
+					.enableContentLengthPlanning(true)
+					.run();
+				expect(res.content).toContain("[Security Error:");
+			}
+			expect(fetchCalls).toEqual([]);
+		} finally {
+			setHostLookupForTests(null);
+			globalThis.fetch = origFetch;
+		}
+	});
+
+	it("preserves dollar replacement sequences in included jinja format files", async () => {
+		const res = await shotput()
+			.template(`{{jinja:${join(tempDir, "part.jinja")}}}`)
+			.templateDir(tempDir)
+			.allowedBasePaths([tempDir])
+			.context({ title: "$&|$1|$$|$`" })
+			.run();
+		expect(res.error).toBeUndefined();
+		expect(res.content).toBe("Part: $&|$1|$$|$`");
+	});
 });

@@ -1,10 +1,6 @@
 import { getLogger } from "./logger";
-import { getVault } from "./runtime/valueVault";
+import { type ValueVault, getVault } from "./runtime/valueVault";
 import type { SourcePlugin } from "./sources/plugins";
-
-function posixSingleQuote(value: string): string {
-	return `'${value.replace(/'/g, "'\\''")}'`;
-}
 
 const log = getLogger("shell");
 
@@ -22,6 +18,77 @@ export function parseShellInvocation(rawPath: string): string {
 	return script;
 }
 
+type QuoteState = "bare" | "single" | "double";
+
+/**
+ * Replace vaulted value tokens inside a shell command with environment variable
+ * references appropriate for the surrounding POSIX quote state, passing the raw
+ * values strictly via the child process environment (never embedded in script text).
+ */
+function bindShellEnvValues(
+	rawScript: string,
+	vault: ValueVault,
+): { script: string; env: Record<string, string> } {
+	const env: Record<string, string> = {};
+	const prefix = vault.prefix;
+	let out = "";
+	let state: QuoteState = "bare";
+	let i = 0;
+	let varIdx = 0;
+
+	while (i < rawScript.length) {
+		if (rawScript.startsWith(prefix, i)) {
+			const endIdx = rawScript.indexOf("\u001e", i + prefix.length);
+			if (endIdx !== -1) {
+				const token = rawScript.slice(i, endIdx + 1);
+				const plain = vault.entries.get(token);
+				if (plain !== undefined) {
+					const varName = `__SHOTPUT_SH_${varIdx++}`;
+					env[varName] = plain;
+					if (state === "bare") {
+						out += `"\${${varName}}"`;
+					} else if (state === "double") {
+						out += `\${${varName}}`;
+					} else {
+						// Inside single quotes: temporarily close ', expand quoted env var, reopen '.
+						out += `'"\${${varName}}"'`;
+					}
+					i = endIdx + 1;
+					continue;
+				}
+			}
+		}
+
+		const ch = rawScript[i] ?? "";
+		if (state === "bare") {
+			if (ch === "\\" && i + 1 < rawScript.length) {
+				out += ch + (rawScript[i + 1] ?? "");
+				i += 2;
+				continue;
+			}
+			if (ch === "'") state = "single";
+			else if (ch === '"') state = "double";
+			out += ch;
+			i++;
+		} else if (state === "single") {
+			if (ch === "'") state = "bare";
+			out += ch;
+			i++;
+		} else {
+			if (ch === "\\" && i + 1 < rawScript.length) {
+				out += ch + (rawScript[i + 1] ?? "");
+				i += 2;
+				continue;
+			}
+			if (ch === '"') state = "bare";
+			out += ch;
+			i++;
+		}
+	}
+
+	return { script: out, env };
+}
+
 async function readProcessOutput(
 	process: Bun.Subprocess<"ignore", "pipe", "pipe">,
 ): Promise<{ stdout: string; stderr: string }> {
@@ -35,22 +102,28 @@ async function readProcessOutput(
 async function runShell(
 	script: string,
 	timeoutMs: number,
+	extraEnv?: Record<string, string>,
 ): Promise<{ stdout: string; exitCode: number | null; stderr: string }> {
-	const process = Bun.spawn(["sh", "-lc", script], {
+	const childEnv =
+		extraEnv && Object.keys(extraEnv).length > 0
+			? { ...process.env, ...extraEnv }
+			: undefined;
+	const proc = Bun.spawn(["sh", "-lc", script], {
 		stdout: "pipe",
 		stderr: "pipe",
+		env: childEnv,
 	});
 
 	let timedOut = false;
 	const timeoutId = setTimeout(() => {
 		timedOut = true;
-		process.kill();
+		proc.kill();
 	}, timeoutMs);
 
 	try {
 		const [exitCode, { stdout, stderr }] = await Promise.all([
-			process.exited,
-			readProcessOutput(process),
+			proc.exited,
+			readProcessOutput(proc),
 		]);
 		return { stdout, exitCode, stderr };
 	} finally {
@@ -76,12 +149,19 @@ export const createShellPlugin = (): SourcePlugin => ({
 
 		const rawScript = parseShellInvocation(rawPath);
 		const vault = getVault(config);
-		const script =
-			vault !== undefined && vault.hasToken(rawScript)
-				? vault.replaceQuotedOrBareTokens(rawScript, posixSingleQuote)
-				: rawScript;
+		let script = rawScript;
+		let extraEnv: Record<string, string> | undefined;
+		if (vault !== undefined && vault.hasToken(rawScript)) {
+			const bound = bindShellEnvValues(rawScript, vault);
+			script = bound.script;
+			extraEnv = bound.env;
+		}
 		const timeoutMs = config.shellTimeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
-		const { stdout, exitCode, stderr } = await runShell(script, timeoutMs);
+		const { stdout, exitCode, stderr } = await runShell(
+			script,
+			timeoutMs,
+			extraEnv,
+		);
 
 		if (exitCode !== 0) {
 			const reason = stderr.trim() || `exit code ${exitCode ?? "unknown"}`;

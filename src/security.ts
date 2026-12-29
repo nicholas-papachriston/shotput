@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { BlockList, isIP } from "node:net";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import type { ShotputConfig } from "./config";
 
@@ -126,6 +127,22 @@ export const validateRealPath = async (
 	return realTarget;
 };
 
+const PRIVATE_IP_BLOCKLIST = new BlockList();
+PRIVATE_IP_BLOCKLIST.addSubnet("0.0.0.0", 8, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("10.0.0.0", 8, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("100.64.0.0", 10, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("127.0.0.0", 8, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("169.254.0.0", 16, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("172.16.0.0", 12, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("192.168.0.0", 16, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("224.0.0.0", 4, "ipv4");
+PRIVATE_IP_BLOCKLIST.addSubnet("240.0.0.0", 4, "ipv4");
+PRIVATE_IP_BLOCKLIST.addAddress("::", "ipv6");
+PRIVATE_IP_BLOCKLIST.addAddress("::1", "ipv6");
+PRIVATE_IP_BLOCKLIST.addSubnet("fc00::", 7, "ipv6");
+PRIVATE_IP_BLOCKLIST.addSubnet("fe80::", 10, "ipv6");
+PRIVATE_IP_BLOCKLIST.addSubnet("ff00::", 8, "ipv6");
+
 /**
  * Checks if a hostname or IP address belongs to a private or loopback network.
  */
@@ -135,35 +152,32 @@ export const isPrivateNetwork = (hostname: string): boolean => {
 		.replace(/\.+$/, "")
 		.toLowerCase();
 
-	// Check for localhost and loopback
-	if (
-		host === "localhost" ||
-		host.endsWith(".localhost") ||
-		host === "0.0.0.0" ||
-		host === "::1" ||
-		host === "::"
-	) {
+	if (host === "localhost" || host.endsWith(".localhost")) {
 		return true;
 	}
 
-	// Check for private/loopback/link-local IP ranges
-	const privateRanges = [
-		/^127\./,
-		/^0\./,
-		/^10\./,
-		/^172\.(1[6-9]|2[0-9]|3[0-1])\./,
-		/^192\.168\./,
-		/^169\.254\./, // link-local
-		/^::ffff:127\./, // IPv4-mapped loopback
-		/^::ffff:10\./,
-		/^::ffff:192\.168\./,
-		/^::ffff:169\.254\./,
-		/^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./,
-		/^f[cd][0-9a-f]{0,2}:/, // IPv6 unique local (fc00::/7)
-		/^fe[89ab][0-9a-f]:/, // IPv6 link-local (fe80::/10)
-	];
+	const ipVersion = isIP(host);
+	if (ipVersion === 4) {
+		return PRIVATE_IP_BLOCKLIST.check(host, "ipv4");
+	}
+	if (ipVersion === 6) {
+		if (PRIVATE_IP_BLOCKLIST.check(host, "ipv6")) return true;
+		// Check IPv4-mapped IPv6 forms (both ::ffff:a.b.c.d and URL-normalized ::ffff:xxxx:yyyy).
+		const hexMapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+		if (hexMapped) {
+			const hi = Number.parseInt(hexMapped[1] ?? "0", 16);
+			const lo = Number.parseInt(hexMapped[2] ?? "0", 16);
+			const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+			return PRIVATE_IP_BLOCKLIST.check(ipv4, "ipv4");
+		}
+		const dotMapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+		if (dotMapped && dotMapped[1]) {
+			return PRIVATE_IP_BLOCKLIST.check(dotMapped[1], "ipv4");
+		}
+		return false;
+	}
 
-	return privateRanges.some((range) => range.test(host));
+	return false;
 };
 
 /**

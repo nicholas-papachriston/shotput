@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createConfig } from "../../src/config";
-import { handleHttp } from "../../src/http";
+import { handleHttp, setHostLookupForTests } from "../../src/http";
 
 describe("handleHttp", () => {
 	let originalFetch: typeof global.fetch;
@@ -14,10 +14,12 @@ describe("handleHttp", () => {
 
 	beforeEach(() => {
 		originalFetch = global.fetch;
+		setHostLookupForTests(async () => [{ address: "93.184.216.34" }]);
 	});
 
 	afterEach(() => {
 		global.fetch = originalFetch;
+		setHostLookupForTests(null);
 	});
 
 	it("should successfully fetch and process HTTP content", async () => {

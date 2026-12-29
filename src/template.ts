@@ -85,9 +85,9 @@ function typeFromScheme(
 	if (isSectionLiteral(pathForSection)) return TemplateType.String;
 	if (path.includes(FUNCTION_TEMPLATE)) return TemplateType.Function;
 	if (matchesCustomSource(path, rawPath, config)) return TemplateType.Custom;
-	if (GLOB_CHARS.test(path)) return TemplateType.Glob;
 	if (HTTP_PREFIX.test(path)) return TemplateType.Http;
 	if (S3_PREFIX.test(path)) return TemplateType.S3;
+	if (GLOB_CHARS.test(path)) return TemplateType.Glob;
 	if (regexIndicators.some((pattern) => pattern.test(path))) {
 		return TemplateType.Regex;
 	}

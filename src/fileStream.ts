@@ -80,7 +80,7 @@ export const handleFileStream = async (
 		const combinedRemaining = Math.max(0, remainingLength - usedLength);
 
 		return {
-			operationResults: result.replace(match, content),
+			operationResults: result.replace(match, () => content),
 			combinedRemainingCount: combinedRemaining,
 		};
 	} catch (error) {
