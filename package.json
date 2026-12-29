@@ -51,13 +51,13 @@
 		"prepublishOnly": "bun run build && bun run test"
 	},
 	"devDependencies": {
-		"@types/bun": "1.4.2",
+		"@types/bun": "1.5.0",
 		"@types/ejs": "latest",
 		"@types/mustache": "latest",
 		"@types/node": "latest",
 		"@types/nunjucks": "latest",
 		"binja": "latest",
-		"bun-types": "1.4.2",
+		"bun-types": "1.5.0",
 		"dts-bundle-generator": "latest",
 		"effect": "4.0.0",
 		"ejs": "latest",
@@ -70,6 +70,6 @@
 		"typescript": "latest"
 	},
 	"engines": {
-		"bun": ">=1.4.2"
+		"bun": ">=1.5.0"
 	}
 }

@@ -173,7 +173,8 @@ function hoistStaticInSegments(
 				out.push(...hoistStaticInSegments(chosen, ctx, config, engine));
 			} else {
 				out.push({
-					...seg,
+					kind: "conditional",
+					expr: seg.expr,
 					consequent: hoistStaticInSegments(
 						seg.consequent,
 						ctx,
@@ -186,11 +187,13 @@ function hoistStaticInSegments(
 						config,
 						seg.engine,
 					),
+					engine: seg.engine,
 				});
 			}
 		} else if (seg.kind === "each") {
 			out.push({
-				...seg,
+				kind: "each",
+				expr: seg.expr,
 				body: hoistStaticInSegments(seg.body, ctx, config, engine),
 			});
 		} else {

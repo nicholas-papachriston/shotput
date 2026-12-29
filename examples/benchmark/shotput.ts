@@ -31,20 +31,25 @@ function formatBytes(bytes: number): string {
 	return `${bytes} B`;
 }
 
+const baseDir = import.meta.dir.startsWith("/$bunfs")
+	? process.cwd()
+	: join(import.meta.dir, "../..");
+const examplesDir = join(baseDir, "examples");
+
 const runtimeProgram = shotput()
 	.template(template)
-	.templateDir(join(import.meta.dir, ".."))
-	.responseDir(join(import.meta.dir, ".."))
-	.allowedBasePaths([join(import.meta.dir, "../..")])
+	.templateDir(examplesDir)
+	.responseDir(examplesDir)
+	.allowedBasePaths([baseDir])
 	.context(benchmarkContext)
 	.enableContentLengthPlanning(false)
 	.debug(false)
 	.build();
 
 const compiledProgram = compileShotputTemplate(template, {
-	templateDir: join(import.meta.dir, ".."),
-	responseDir: join(import.meta.dir, ".."),
-	allowedBasePaths: [join(import.meta.dir, "../..")],
+	templateDir: examplesDir,
+	responseDir: examplesDir,
+	allowedBasePaths: [baseDir],
 	enableContentLengthPlanning: false,
 	maxConcurrency: 1,
 	debug: false,
