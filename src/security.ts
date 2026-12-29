@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, resolve, sep } from "node:path";
 import type { ShotputConfig } from "./config";
 
 export class SecurityError extends Error {
@@ -65,6 +66,60 @@ export const validatePath = (
 	}
 
 	return resolvedPath;
+};
+
+function isWithinDir(target: string, dir: string): boolean {
+	if (target === dir) return true;
+	const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+	return target.startsWith(prefix);
+}
+
+/**
+ * Validates a file path both lexically and after resolving symbolic links
+ * via `realpath`, ensuring the resolved target stays within
+ * `config.allowedBasePaths` (handling macOS `/tmp` -> `/private/tmp` symlinks).
+ */
+export const validateRealPath = async (
+	config: ShotputConfig,
+	filePath: string,
+	basePath?: string,
+): Promise<string> => {
+	if (filePath.includes("..") || filePath.includes("~")) {
+		throw new SecurityError(
+			`Potentially dangerous path pattern detected: ${filePath}`,
+		);
+	}
+	const lexical = isAbsolute(filePath)
+		? resolve(filePath)
+		: resolve(basePath || process.cwd(), filePath);
+	const allowedLexical = getResolvedAllowedPaths(config);
+	const allowedReal = await Promise.all(
+		allowedLexical.map(async (p) => {
+			try {
+				return await realpath(p);
+			} catch {
+				return p;
+			}
+		}),
+	);
+	const lexicalAllowed =
+		allowedLexical.some((a) => isWithinDir(lexical, a)) ||
+		allowedReal.some((a) => isWithinDir(lexical, a));
+	if (!lexicalAllowed) {
+		throw new SecurityError(
+			`Path traversal detected: ${filePath} resolves to ${lexical}, which is outside allowed paths`,
+		);
+	}
+	const realTarget = await realpath(lexical);
+	const withinAllowed = allowedReal.some((allowed) =>
+		isWithinDir(realTarget, allowed),
+	);
+	if (!withinAllowed) {
+		throw new SecurityError(
+			`Path traversal detected: ${filePath} resolves to ${realTarget}, which is outside allowed paths`,
+		);
+	}
+	return realTarget;
 };
 
 /**
