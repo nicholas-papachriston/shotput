@@ -1,6 +1,12 @@
 import { dirname, join } from "node:path";
 import type { ShotputConfig } from "../../config";
 import { getLogger } from "../../logger";
+import {
+	type JinjaAstNode,
+	type JinjaMacroParam,
+	compileJinjaAstToAot,
+} from "./codegen";
+import { createNamespace } from "./scope";
 
 export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
 
@@ -9,32 +15,11 @@ const compiledTemplateCache = new Map<string, CompiledTemplate>();
 const COMPILED_EXPR_CACHE_CAP = 4096;
 const globalCompiledExprCache = new Map<string, CompiledExpr>();
 const INCLUDE_TAG_RE = /\{%-?\s*include\s+['"]([^'"]+)['"]\s*-?%\}/g;
-const ENDRAW_TAG_RE = /\{%-?\s*endraw\s*-?%\}/g;
+const ENDRAW_TAG_RE = /\{%(-?)\s*endraw\s*(-?)%\}/g;
 const MAX_INCLUDE_DEPTH = 10;
 const log = getLogger("jinja");
 
-type Node =
-	| { kind: "text"; value: string }
-	| { kind: "output"; expr: string }
-	| {
-			kind: "if";
-			branches: Array<{ cond: string; body: Node[] }>;
-			elseBody: Node[];
-	  }
-	| {
-			kind: "for";
-			targets: string[];
-			iterableExpr: string;
-			body: Node[];
-			elseBody: Node[];
-	  }
-	| { kind: "set"; name: string; expr: string }
-	| {
-			kind: "with";
-			assignments: Array<{ name: string; expr: string }>;
-			body: Node[];
-	  }
-	| { kind: "macro"; name: string; args: string[]; body: Node[] };
+type Node = JinjaAstNode;
 
 interface CompiledTemplate {
 	ast: Node[];
@@ -592,15 +577,24 @@ const STOP_ENDIF = 1 << 2;
 const STOP_ENDFOR = 1 << 3;
 const STOP_ENDWITH = 1 << 4;
 const STOP_ENDMACRO = 1 << 5;
+const STOP_ENDSET = 1 << 6;
+const STOP_ENDFILTER = 1 << 7;
+const STOP_ENDCALL = 1 << 8;
+
+const STOP_TAG_MAP: Record<string, number> = {
+	elif: STOP_ELIF,
+	else: STOP_ELSE,
+	endif: STOP_ENDIF,
+	endfor: STOP_ENDFOR,
+	endwith: STOP_ENDWITH,
+	endmacro: STOP_ENDMACRO,
+	endset: STOP_ENDSET,
+	endfilter: STOP_ENDFILTER,
+	endcall: STOP_ENDCALL,
+};
 
 function stopBitForTag(tag: string): number {
-	if (tag === "elif") return STOP_ELIF;
-	if (tag === "else") return STOP_ELSE;
-	if (tag === "endif") return STOP_ENDIF;
-	if (tag === "endfor") return STOP_ENDFOR;
-	if (tag === "endwith") return STOP_ENDWITH;
-	if (tag === "endmacro") return STOP_ENDMACRO;
-	return STOP_NONE;
+	return STOP_TAG_MAP[tag] ?? STOP_NONE;
 }
 
 function parseTagAndPayload(stmtInner: string): {
@@ -611,10 +605,75 @@ function parseTagAndPayload(stmtInner: string): {
 	const sLen = stmtInner.length;
 	while (i < sLen && stmtInner.charCodeAt(i) <= 32) i++;
 	const start = i;
-	while (i < sLen && stmtInner.charCodeAt(i) > 32) i++;
+	while (
+		i < sLen &&
+		stmtInner.charCodeAt(i) > 32 &&
+		stmtInner.charCodeAt(i) !== 40
+	)
+		i++;
 	const tag = stmtInner.slice(start, i);
 	while (i < sLen && stmtInner.charCodeAt(i) <= 32) i++;
 	return { tag, payload: stmtInner.slice(i) };
+}
+
+function trimPrevTextToken(tokens: TemplateToken[]): void {
+	const last = tokens[tokens.length - 1];
+	if (last !== undefined && last.type === "text") {
+		last.value = last.value.trimEnd();
+	}
+}
+
+function skipLeadingSpace(template: string, pos: number): number {
+	let i = pos;
+	const len = template.length;
+	while (i < len && template.charCodeAt(i) <= 32) i++;
+	return i;
+}
+
+function stripTrimMarkers(
+	template: string,
+	contentStart: number,
+	contentEnd: number,
+	tokens: TemplateToken[],
+): { innerStart: number; innerEnd: number; trimRight: boolean } {
+	let innerStart = contentStart;
+	let innerEnd = contentEnd;
+	if (innerStart < innerEnd && template.charCodeAt(innerStart) === 45) {
+		trimPrevTextToken(tokens);
+		innerStart++;
+	}
+	let trimRight = false;
+	if (innerEnd > innerStart && template.charCodeAt(innerEnd - 1) === 45) {
+		trimRight = true;
+		innerEnd--;
+	}
+	return { innerStart, innerEnd, trimRight };
+}
+
+function lexRawBlock(
+	template: string,
+	afterOpenTag: number,
+	trimRightOpen: boolean,
+	tokens: TemplateToken[],
+): number {
+	const rawStart = trimRightOpen
+		? skipLeadingSpace(template, afterOpenTag)
+		: afterOpenTag;
+	ENDRAW_TAG_RE.lastIndex = rawStart;
+	const endRawMatch = ENDRAW_TAG_RE.exec(template);
+	if (endRawMatch === null) {
+		tokens.push({ type: "text", value: template.slice(rawStart) });
+		return template.length;
+	}
+	let rawText = template.slice(rawStart, endRawMatch.index);
+	if (endRawMatch[1] === "-") {
+		rawText = rawText.trimEnd();
+	}
+	tokens.push({ type: "text", value: rawText });
+	const afterEndRaw = endRawMatch.index + endRawMatch[0].length;
+	return endRawMatch[2] === "-"
+		? skipLeadingSpace(template, afterEndRaw)
+		: afterEndRaw;
 }
 
 function lexTemplate(template: string): TemplateToken[] {
@@ -641,54 +700,42 @@ function lexTemplate(template: string): TemplateToken[] {
 			tokens.push({ type: "text", value: template.slice(textStart, braceIdx) });
 		}
 
+		const closeDelim = next === 35 ? "#}" : next === 123 ? "}}" : "%}";
+		const end = template.indexOf(closeDelim, braceIdx + 2);
+		if (end === -1) {
+			textStart = braceIdx;
+			cursor = len;
+			break;
+		}
+		const { innerStart, innerEnd, trimRight } = stripTrimMarkers(
+			template,
+			braceIdx + 2,
+			end,
+			tokens,
+		);
+		const afterClose = end + 2;
+
 		if (next === 35) {
-			const end = template.indexOf("#}", braceIdx + 2);
-			if (end === -1) {
-				textStart = braceIdx;
-				cursor = len;
-				break;
-			}
-			cursor = end + 2;
+			cursor = trimRight ? skipLeadingSpace(template, afterClose) : afterClose;
 			textStart = cursor;
 		} else if (next === 123) {
-			const end = template.indexOf("}}", braceIdx + 2);
-			if (end === -1) {
-				textStart = braceIdx;
-				cursor = len;
-				break;
-			}
 			tokens.push({
 				type: "output",
-				expr: template.slice(braceIdx + 2, end).trim(),
+				expr: template.slice(innerStart, innerEnd).trim(),
 			});
-			cursor = end + 2;
+			cursor = trimRight ? skipLeadingSpace(template, afterClose) : afterClose;
 			textStart = cursor;
 		} else {
-			const stmtEnd = template.indexOf("%}", braceIdx + 2);
-			if (stmtEnd === -1) {
-				textStart = braceIdx;
-				cursor = len;
-				break;
-			}
-			const stmtInner = template.slice(braceIdx + 2, stmtEnd).trim();
+			const stmtInner = template.slice(innerStart, innerEnd).trim();
 			const { tag, payload } = parseTagAndPayload(stmtInner);
 			if (tag === "raw") {
-				ENDRAW_TAG_RE.lastIndex = stmtEnd + 2;
-				const endRawMatch = ENDRAW_TAG_RE.exec(template);
-				const endRaw = endRawMatch?.index ?? -1;
-				if (endRaw === -1) {
-					tokens.push({ type: "text", value: template.slice(stmtEnd + 2) });
-					return tokens;
-				}
-				tokens.push({
-					type: "text",
-					value: template.slice(stmtEnd + 2, endRaw),
-				});
-				cursor = endRaw + (endRawMatch?.[0].length ?? 0);
+				cursor = lexRawBlock(template, afterClose, trimRight, tokens);
 				textStart = cursor;
 			} else {
 				tokens.push({ type: "statement", tag, payload });
-				cursor = stmtEnd + 2;
+				cursor = trimRight
+					? skipLeadingSpace(template, afterClose)
+					: afterClose;
 				textStart = cursor;
 			}
 		}
@@ -698,6 +745,43 @@ function lexTemplate(template: string): TemplateToken[] {
 		tokens.push({ type: "text", value: template.slice(textStart) });
 	}
 	return tokens;
+}
+
+function parseFilterChain(
+	expr: string,
+): Array<{ name: string; args: string[] }> {
+	return splitTopLevel(expr, "|")
+		.map((part) => part.trim())
+		.filter(Boolean)
+		.map((part) => parseCall(part));
+}
+
+function parseCallHeader(payload: string): {
+	callerParams: string[];
+	calleeExpr: string;
+} {
+	const trimmed = payload.trim();
+	if (trimmed.startsWith("(")) {
+		let depth = 0;
+		for (let i = 0; i < trimmed.length; i++) {
+			const ch = trimmed.charCodeAt(i);
+			if (ch === 40) depth++;
+			else if (ch === 41) {
+				depth--;
+				if (depth === 0) {
+					const paramsRaw = trimmed.slice(1, i).trim();
+					const callerParams =
+						paramsRaw.length > 0
+							? splitTopLevel(paramsRaw, ",")
+									.map((p) => p.trim())
+									.filter(Boolean)
+							: [];
+					return { callerParams, calleeExpr: trimmed.slice(i + 1).trim() };
+				}
+			}
+		}
+	}
+	return { callerParams: [], calleeExpr: trimmed };
 }
 
 class Parser {
@@ -712,6 +796,38 @@ class Parser {
 
 	parse(): Node[] {
 		return this.parseNodes(STOP_NONE);
+	}
+
+	private parseStatement(token: {
+		type: "statement";
+		tag: string;
+		payload: string;
+	}): Node | undefined {
+		switch (token.tag) {
+			case "if":
+				return this.parseIf(token.payload);
+			case "for":
+				return this.parseFor(token.payload);
+			case "set":
+				return this.parseSet(token.payload);
+			case "with":
+				return this.parseWith(token.payload);
+			case "macro":
+				return this.parseMacro(token.payload);
+			case "filter":
+				return this.parseFilter(token.payload);
+			case "call":
+				return this.parseCall(token.payload);
+			case "break":
+				this.index++;
+				return { kind: "break" };
+			case "continue":
+				this.index++;
+				return { kind: "continue" };
+			default:
+				this.index++;
+				return undefined;
+		}
 	}
 
 	private parseNodes(stopMask: number): Node[] {
@@ -738,39 +854,15 @@ class Parser {
 				this.index++;
 				return nodes;
 			}
-			if (token.tag === "if") {
-				nodes.push(this.parseIf(token.payload));
-				continue;
+			const stmtNode = this.parseStatement(token);
+			if (stmtNode !== undefined) {
+				nodes.push(stmtNode);
 			}
-			if (token.tag === "for") {
-				const parsed = this.parseFor(token.payload);
-				if (parsed !== undefined) {
-					nodes.push(parsed);
-				}
-				continue;
-			}
-			if (token.tag === "set") {
-				const parsed = this.parseSet(token.payload);
-				if (parsed !== undefined) nodes.push(parsed);
-				this.index++;
-				continue;
-			}
-			if (token.tag === "with") {
-				nodes.push(this.parseWith(token.payload));
-				continue;
-			}
-			if (token.tag === "macro") {
-				nodes.push(this.parseMacro(token.payload));
-				continue;
-			}
-			// Unsupported statement; skip.
-			this.index++;
 		}
 		return nodes;
 	}
 
 	private parseIf(condPayload: string): Node {
-		// consume opening if
 		this.index++;
 		const branches: Array<{ cond: string; body: Node[] }> = [];
 		let elseBody: Node[] = [];
@@ -791,14 +883,17 @@ class Parser {
 	}
 
 	private parseFor(payload: string): Node | undefined {
-		// consume opening for
 		this.index++;
 		const match = payload.match(/^(.*?)\s+in\s+(.*)$/);
 		if (match === null) return undefined;
 		const targets = splitTopLevel((match[1] ?? "").trim(), ",")
 			.map((v) => v.trim())
 			.filter(Boolean);
-		const iterableExpr = (match[2] ?? "").trim();
+		const rawIterable = (match[2] ?? "").trim();
+		const ifSplit = splitTopLevelKeyword(rawIterable, "if");
+		const iterableExpr = (ifSplit[0] ?? "").trim();
+		const filterExpr =
+			ifSplit.length > 1 ? ifSplit.slice(1).join(" if ").trim() : undefined;
 		const body = this.parseNodes(STOP_ELSE | STOP_ENDFOR);
 		let elseBody: Node[] = [];
 		if (this.lastStopTag === "else") {
@@ -808,21 +903,42 @@ class Parser {
 			kind: "for",
 			targets,
 			iterableExpr,
+			filterExpr,
 			body,
 			elseBody,
 		};
 	}
 
 	private parseSet(payload: string): Node | undefined {
-		const eq = payload.indexOf("=");
-		if (eq === -1) return undefined;
-		const name = payload.slice(0, eq).trim();
-		const expr = payload.slice(eq + 1).trim();
-		return { kind: "set", name, expr };
+		this.index++;
+		const eq = findTopLevelEquals(payload);
+		if (eq !== -1) {
+			const lhs = payload.slice(0, eq).trim();
+			const expr = payload.slice(eq + 1).trim();
+			const dot = lhs.lastIndexOf(".");
+			if (dot !== -1) {
+				return {
+					kind: "setAttr",
+					target: lhs.slice(0, dot).trim(),
+					prop: lhs.slice(dot + 1).trim(),
+					expr,
+				};
+			}
+			return { kind: "set", name: lhs, expr };
+		}
+		// Block assignment: {% set name %}...{% endset %} or {% set name | filter %}...{% endset %}
+		const pipeParts = splitTopLevel(payload, "|");
+		const name = (pipeParts[0] ?? "").trim();
+		if (name.length === 0) return undefined;
+		const filters =
+			pipeParts.length > 1
+				? parseFilterChain(pipeParts.slice(1).join("|"))
+				: [];
+		const body = this.parseNodes(STOP_ENDSET);
+		return { kind: "setBlock", name, filters, body };
 	}
 
 	private parseWith(payload: string): Node {
-		// consume opening with
 		this.index++;
 		const body = this.parseNodes(STOP_ENDWITH);
 		return {
@@ -833,31 +949,98 @@ class Parser {
 	}
 
 	private parseMacro(payload: string): Node {
-		// consume opening macro
 		this.index++;
 		const sig = parseMacroSignature(payload);
 		const body = this.parseNodes(STOP_ENDMACRO);
 		return {
 			kind: "macro",
 			name: sig.name,
-			args: sig.args,
+			params: sig.params,
+			body,
+		};
+	}
+
+	private parseFilter(payload: string): Node {
+		this.index++;
+		const body = this.parseNodes(STOP_ENDFILTER);
+		return {
+			kind: "filter",
+			filters: parseFilterChain(payload),
+			body,
+		};
+	}
+
+	private parseCall(payload: string): Node {
+		this.index++;
+		const { callerParams, calleeExpr } = parseCallHeader(payload);
+		const body = this.parseNodes(STOP_ENDCALL);
+		return {
+			kind: "call",
+			calleeExpr,
+			callerParams,
 			body,
 		};
 	}
 }
 
+function findTopLevelEquals(input: string): number {
+	const depth: NestDepth = { paren: 0, bracket: 0, brace: 0 };
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < input.length; i++) {
+		const ch = input.charCodeAt(i);
+		const prev = i > 0 ? input.charCodeAt(i - 1) : 0;
+		if (quote !== null) {
+			if (closingQuoteClears(ch, quote, prev)) quote = null;
+			continue;
+		}
+		const opened = openingQuote(ch);
+		if (opened !== null) {
+			quote = opened;
+			continue;
+		}
+		updateNestDepth(ch, depth);
+		if (
+			ch === 61 &&
+			depth.paren === 0 &&
+			depth.bracket === 0 &&
+			depth.brace === 0 &&
+			input.charCodeAt(i + 1) !== 61 &&
+			prev !== 33 &&
+			prev !== 60 &&
+			prev !== 62
+		) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 function parseMacroSignature(payload: string): {
 	name: string;
-	args: string[];
+	params: JinjaMacroParam[];
 } {
 	const match = payload.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*\((.*)\)$/);
 	if (match === null) {
-		return { name: payload.trim(), args: [] };
+		return { name: payload.trim(), params: [] };
 	}
 	const name = (match[1] ?? "").trim();
 	const argsRaw = (match[2] ?? "").trim();
-	const args = argsRaw.length > 0 ? splitTopLevel(argsRaw, ",") : [];
-	return { name, args: args.map((arg) => arg.trim()).filter(Boolean) };
+	const rawParams = argsRaw.length > 0 ? splitTopLevel(argsRaw, ",") : [];
+	const params: JinjaMacroParam[] = [];
+	for (const raw of rawParams) {
+		const trimmed = raw.trim();
+		if (trimmed.length === 0) continue;
+		const eq = findTopLevelEquals(trimmed);
+		if (eq !== -1) {
+			params.push({
+				name: trimmed.slice(0, eq).trim(),
+				defaultExpr: trimmed.slice(eq + 1).trim(),
+			});
+		} else {
+			params.push({ name: trimmed });
+		}
+	}
+	return { name, params };
 }
 
 function renderNodes(
@@ -891,8 +1074,13 @@ function renderNodes(
 		if (node.kind === "macro") {
 			scope[node.name] = (...args: unknown[]) => {
 				const child = Object.create(scope) as ExprScope;
-				for (const [idx, argName] of node.args.entries()) {
-					child[argName] = args[idx];
+				for (const [idx, param] of node.params.entries()) {
+					child[param.name] =
+						args[idx] !== undefined
+							? args[idx]
+							: param.defaultExpr !== undefined
+								? getExpr(param.defaultExpr)(child)
+								: undefined;
 				}
 				return renderNodes(node.body, child, getExpr);
 			};
@@ -936,17 +1124,36 @@ function renderNodes(
 	return out;
 }
 
-let aotVarCounter = 0;
-
-function aotUniqueVar(): string {
-	return `__v${aotVarCounter++}`;
-}
-
 const AOT_EXPR_MATCH_REGEX =
 	/^(.*?)\s+is\s+(not\s+)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\((.*)\))?$/;
+const NAMESPACE_CALL_RE = /^namespace\s*\(([\s\S]*)\)$/;
+
+function rewriteNamespaceExpr(trimmed: string): string | null {
+	const nsMatch = trimmed.match(NAMESPACE_CALL_RE);
+	if (nsMatch === null) return null;
+	const inner = (nsMatch[1] ?? "").trim();
+	if (inner.length === 0) return "namespace()";
+	const entries = splitTopLevel(inner, ",")
+		.map((part) => part.trim())
+		.filter(Boolean);
+	const pairs: string[] = [];
+	for (const entry of entries) {
+		const eq = findTopLevelEquals(entry);
+		if (eq === -1) return null;
+		const key = entry.slice(0, eq).trim();
+		const val = aotExpr(entry.slice(eq + 1).trim());
+		pairs.push(`${JSON.stringify(key)}:${val}`);
+	}
+	return `namespace({${pairs.join(",")}})`;
+}
 
 function aotExpr(expr: string): string {
 	const trimmed = expr.trim();
+
+	if (trimmed.startsWith("namespace")) {
+		const rewritten = rewriteNamespaceExpr(trimmed);
+		if (rewritten !== null) return rewritten;
+	}
 
 	if (trimmed.includes(" is ")) {
 		const isMatch = trimmed.match(AOT_EXPR_MATCH_REGEX);
@@ -967,7 +1174,7 @@ function aotExpr(expr: string): string {
 		if (pipeParts.length > 1) {
 			let code = aotExpr(pipeParts[0] ?? "");
 			for (let fi = 1; fi < pipeParts.length; fi++) {
-				const call = parseCall(pipeParts[fi]);
+				const call = parseCall(pipeParts[fi] ?? "");
 				const argsJs = call.args.map((a) => aotExpr(a)).join(",");
 				code = `__applyFilter(${JSON.stringify(call.name)},${code},[${argsJs}])`;
 			}
@@ -978,130 +1185,18 @@ function aotExpr(expr: string): string {
 	return toJsExpr(trimmed);
 }
 
-function emitNodes(nodes: Node[], parts: string[]): void {
-	for (let ni = 0; ni < nodes.length; ni++) {
-		const node = nodes[ni];
-		if (node.kind === "text") {
-			let merged = node.value;
-			while (ni + 1 < nodes.length && nodes[ni + 1].kind === "text") {
-				ni++;
-				merged += (nodes[ni] as { kind: "text"; value: string }).value;
-			}
-			parts.push(`__out+=${JSON.stringify(merged)};`);
-		} else if (node.kind === "output") {
-			const v = aotUniqueVar();
-			parts.push(
-				`{const ${v}=(${aotExpr(node.expr)});__out+=${v}==null?'':String(${v});}`,
-			);
-		} else if (node.kind === "set") {
-			parts.push(`${node.name}=(${aotExpr(node.expr)});`);
-		} else if (node.kind === "if") {
-			for (let bi = 0; bi < node.branches.length; bi++) {
-				const branch = node.branches[bi];
-				parts.push(
-					bi === 0
-						? `if(__isTruthy(${aotExpr(branch.cond)})){`
-						: `else if(__isTruthy(${aotExpr(branch.cond)})){`,
-				);
-				emitNodes(branch.body, parts);
-				parts.push("}");
-			}
-			if (node.elseBody.length > 0) {
-				parts.push("else{");
-				emitNodes(node.elseBody, parts);
-				parts.push("}");
-			}
-		} else if (node.kind === "for") {
-			const iterVar = aotUniqueVar();
-			const idxVar = aotUniqueVar();
-			parts.push(`{const ${iterVar}=__toArray(${aotExpr(node.iterableExpr)});`);
-			if (node.elseBody.length > 0) {
-				parts.push(`if(${iterVar}.length===0){`);
-				emitNodes(node.elseBody, parts);
-				parts.push("}else{");
-			}
-			parts.push(
-				`for(let ${idxVar}=0;${idxVar}<${iterVar}.length;${idxVar}++){`,
-			);
-			if (node.targets.length <= 1) {
-				const key = node.targets[0];
-				if (key !== undefined) {
-					parts.push(`var ${key}=${iterVar}[${idxVar}];`);
-				}
-			} else {
-				const tupleVar = aotUniqueVar();
-				parts.push(
-					`const ${tupleVar}=Array.isArray(${iterVar}[${idxVar}])?${iterVar}[${idxVar}]:[${iterVar}[${idxVar}]];`,
-				);
-				for (let ti = 0; ti < node.targets.length; ti++) {
-					parts.push(`var ${node.targets[ti]}=${tupleVar}[${ti}];`);
-				}
-			}
-			parts.push(
-				`var loop={index0:${idxVar},index:${idxVar}+1,first:${idxVar}===0,last:${idxVar}===${iterVar}.length-1,length:${iterVar}.length};`,
-			);
-			emitNodes(node.body, parts);
-			parts.push("}");
-			if (node.elseBody.length > 0) {
-				parts.push("}");
-			}
-			parts.push("}");
-		} else if (node.kind === "with") {
-			parts.push("{");
-			for (const assignment of node.assignments) {
-				parts.push(`var ${assignment.name}=(${aotExpr(assignment.expr)});`);
-			}
-			emitNodes(node.body, parts);
-			parts.push("}");
-		} else if (node.kind === "macro") {
-			parts.push(
-				`var ${node.name}=function(${node.args.join(",")}){var __out='';`,
-			);
-			emitNodes(node.body, parts);
-			parts.push("return __out;};");
-		}
-	}
-}
-
 function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
-	aotVarCounter = 0;
-	const parts: string[] = ["var __out='';"];
-	try {
-		emitNodes(ast, parts);
-	} catch (error) {
-		log.warn(
-			`Failed to compile Jinja AOT nodes: ${error instanceof Error ? error.message : String(error)}`,
-		);
-		return null;
+	const compiled = compileJinjaAstToAot(ast, {
+		isTruthy,
+		toArray,
+		applyFilter,
+		applyTest,
+		compileExprToJs: aotExpr,
+	});
+	if (compiled === null) {
+		log.warn("Failed to build Jinja AOT renderer; falling back to interpreter");
 	}
-	parts.push("return __out;");
-	const code = parts.join("\n");
-	try {
-		const fn = new Function(
-			"__isTruthy",
-			"__toArray",
-			"__applyFilter",
-			"__applyTest",
-			"scope",
-			`with(scope){${code}}`,
-		) as (
-			it: typeof isTruthy,
-			ta: typeof toArray,
-			af: typeof applyFilter,
-			at: typeof applyTest,
-			s: ExprScope,
-		) => string;
-		return (ctx) => {
-			const scope = Object.create(null) as ExprScope;
-			for (const k in ctx) scope[k] = ctx[k];
-			return fn(isTruthy, toArray, applyFilter, applyTest, scope);
-		};
-	} catch (error) {
-		log.warn(
-			`Failed to build Jinja AOT renderer: ${error instanceof Error ? error.message : String(error)}`,
-		);
-		return null;
-	}
+	return compiled;
 }
 
 function compileTemplate(template: string): CompiledTemplate {
@@ -1130,6 +1225,7 @@ function compileTemplate(template: string): CompiledTemplate {
 	};
 	const render: CompiledJinjaRenderer = (ctx) => {
 		const scope = Object.create(null) as ExprScope;
+		scope["namespace"] = createNamespace;
 		for (const [k, v] of Object.entries(ctx)) scope[k] = v;
 		return renderNodes(ast, scope, getExpr);
 	};

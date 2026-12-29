@@ -1,0 +1,54 @@
+{
+	"cases": [
+		{
+			"name": "whitespace_control_tags",
+			"template": "A  {%- if true -%}  B  {%- endif -%}  C",
+			"context": {}
+		},
+		{
+			"name": "whitespace_control_output_and_comment",
+			"template": "X  {{- name -}}  {#- ignore me -#}  Y",
+			"context": { "name": "mid" }
+		},
+		{
+			"name": "raw_block_with_whitespace_trim",
+			"template": "before  {%- raw -%}  {{ literal }}  {%- endraw -%}  after",
+			"context": {}
+		},
+		{
+			"name": "set_block_and_filter",
+			"template": "{% set greeting | trim | upper %}  hello {{ who }}  {% endset %}[{{ greeting }}]",
+			"context": { "who": "world" }
+		},
+		{
+			"name": "namespace_mutation_in_loop",
+			"template": "{% set ns = namespace(total=0, count=0) %}{% for n in nums %}{% set ns.total = ns.total + n %}{% set ns.count = ns.count + 1 %}{% endfor %}{{ ns.count }}:{{ ns.total }}",
+			"context": { "nums": [2, 4, 6] }
+		},
+		{
+			"name": "for_if_filter_and_loop_vars",
+			"template": "{% for n in nums if n > 2 %}{{ loop.index }}/{{ loop.length }}:{{ n }}(r={{ loop.revindex }},r0={{ loop.revindex0 }},c={{ loop.cycle('a', 'b') }},p={{ loop.previtem | default('-') }},nx={{ loop.nextitem | default('-') }});{% endfor %}",
+			"context": { "nums": [1, 2, 3, 4, 5] }
+		},
+		{
+			"name": "nested_loop_depth",
+			"template": "{% for a in rows %}{% for b in a %}{{ loop.depth }}/{{ loop.depth0 }}:{{ b }};{% endfor %}{% endfor %}",
+			"context": { "rows": [["x", "y"], ["z"]] }
+		},
+		{
+			"name": "filter_block",
+			"template": "{% filter trim | upper %}  hello {{ user }}  {% endfilter %}",
+			"context": { "user": "sam" }
+		},
+		{
+			"name": "macro_default_and_call_block",
+			"template": "{% macro box(title, tag='div') %}<{{ tag }}>{{ title }}:{{ caller() }}</{{ tag }}>{% endmacro %}{% call box('Hi') %}body{% endcall %}",
+			"context": {}
+		},
+		{
+			"name": "call_block_with_caller_args",
+			"template": "{% macro wrap(items) %}{% for x in items %}{{ caller(x) }}{% endfor %}{% endmacro %}{% call(item) wrap(nums) %}[{{ item }}]{% endcall %}",
+			"context": { "nums": [10, 20] }
+		}
+	]
+}
