@@ -175,6 +175,7 @@ export abstract class ShotputBase<T> {
 
 	/**
 	 * Permit `{{shell:...}}` placeholder execution via shell command execution.
+	 * Only shell placeholders written in the template run.
 	 * Default: `false`.
 	 */
 	allowShell(value: boolean): T {

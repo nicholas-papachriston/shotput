@@ -1,14 +1,37 @@
-import { dirname, join } from "node:path";
-import type { ShotputConfig } from "../../config";
-import { getLogger } from "../../logger";
+import { dirname } from "node:path";
+import { type ShotputConfig, createConfig } from "../../config";
 import {
+	type Refusal,
+	hasRun,
+	holdValue,
+	inMacroRefusal,
+	liveReference,
+	refuseFirst,
+	scanTemplate,
+} from "../../heldText";
+import { getLogger } from "../../logger";
+import { hasNestedPlaceholder, scanPlaceholders } from "../../placeholders";
+import { validateRealPath } from "../../security";
+import {
+	type HeldOutput,
 	type JinjaAstNode,
 	type JinjaMacroParam,
 	compileJinjaAstToAot,
 } from "./codegen";
 import { createNamespace, isBlockedProp, makeLoopContext } from "./scope";
 
-export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
+export interface CompiledJinjaRenderer {
+	(ctx: Record<string, unknown>, held?: HeldOutput): string;
+	/** Why this template must not run */
+	refusals?: Refusal[];
+	/** The template has nested placeholders, see `holdValue` */
+	whole?: boolean;
+}
+
+const asWritten: HeldOutput = {
+	live: (placeholder) => placeholder,
+	value: (text) => text,
+};
 
 const COMPILED_CACHE_CAP = 256;
 const compiledTemplateCache = new Map<string, CompiledTemplate>();
@@ -635,6 +658,7 @@ function parseAssignments(expr: string): Array<{ name: string; expr: string }> {
 
 type TemplateToken =
 	| { type: "text"; value: string }
+	| { type: "live"; value: string }
 	| { type: "output"; expr: string }
 	| { type: "statement"; tag: string; payload: string };
 
@@ -852,6 +876,69 @@ function parseCallHeader(payload: string): {
 	return { callerParams: [], calleeExpr: trimmed };
 }
 
+/** Raw blocks and comments leave neighbouring text tokens: make each run one. */
+function joinTextTokens(tokens: TemplateToken[]): TemplateToken[] {
+	const out: TemplateToken[] = [];
+	let texts: string[] = [];
+	const flush = (): void => {
+		if (texts.length > 0) out.push({ type: "text", value: texts.join("") });
+		texts = [];
+	};
+	for (const token of tokens) {
+		if (token.type === "text") {
+			texts.push(token.value);
+			continue;
+		}
+		flush();
+		out.push(token);
+	}
+	flush();
+	return out;
+}
+
+/**
+ * Split the text tokens at the shell and sqlite placeholders of the template.
+ * Only text counts: what an expression or a tag puts between two texts is not
+ * part of the template, so such a placeholder cannot reach across it.
+ */
+function separateLiveTokens(lexed: TemplateToken[]): {
+	tokens: TemplateToken[];
+	refusals: Refusal[];
+	whole: boolean;
+} {
+	const tokens = joinTextTokens(lexed);
+	const out: TemplateToken[] = [];
+	const refusals: Refusal[] = [];
+	let whole = false;
+	let macro: string | undefined;
+	for (const [i, token] of tokens.entries()) {
+		if (token.type !== "text") {
+			if (token.type === "statement") {
+				if (token.tag === "macro") {
+					macro = parseMacroSignature(token.payload).name;
+				} else if (token.tag === "endmacro") {
+					macro = undefined;
+				}
+			}
+			out.push(token);
+			continue;
+		}
+		const follower = i + 1 < tokens.length ? "value" : undefined;
+		const scan = scanTemplate(token.value, follower);
+		refusals.push(...scan.refusals);
+		whole ||=
+			scanPlaceholders(token.value).openStart !== -1 ||
+			hasNestedPlaceholder(token.value);
+		for (const { kind, value } of scan.pieces) {
+			if (kind === "live" && macro !== undefined) {
+				refusals.push(inMacroRefusal(value, macro));
+			}
+			out.push({ type: kind, value });
+		}
+	}
+	return { tokens: out, refusals, whole };
+}
+
 class Parser {
 	private readonly tokens: TemplateToken[];
 	private index = 0;
@@ -905,8 +992,8 @@ class Parser {
 		while (this.index < this.tokens.length) {
 			const token = this.tokens[this.index];
 			if (token === undefined) break;
-			if (token.type === "text") {
-				nodes.push({ kind: "text", value: token.value });
+			if (token.type === "text" || token.type === "live") {
+				nodes.push({ kind: token.type, value: token.value });
 				this.index++;
 				continue;
 			}
@@ -1114,6 +1201,7 @@ function parseMacroSignature(payload: string): {
 interface RenderControl {
 	signal: "none" | "break" | "continue";
 	caller?: (...args: unknown[]) => string;
+	held: HeldOutput;
 }
 
 function bindLoopTargets(
@@ -1169,7 +1257,11 @@ function renderForNode(
 		const child = Object.create(scope) as ExprScope;
 		bindLoopTargets(child, node.targets, iterable[idx]);
 		child["loop"] = makeLoopContext(iterable, idx, 1);
-		const loopCtrl: RenderControl = { signal: "none", caller: ctrl.caller };
+		const loopCtrl: RenderControl = {
+			signal: "none",
+			caller: ctrl.caller,
+			held: ctrl.held,
+		};
 		out += renderNodes(node.body, child, getExpr, loopCtrl);
 		if (loopCtrl.signal === "break") break;
 	}
@@ -1191,6 +1283,7 @@ function renderCallNode(
 		return renderNodes(node.body, child, getExpr, {
 			signal: "none",
 			caller: prevCaller,
+			held: asWritten,
 		});
 	};
 	try {
@@ -1224,9 +1317,11 @@ function renderSingleNode(
 	switch (node.kind) {
 		case "text":
 			return node.value;
+		case "live":
+			return ctrl.held.live(node.value);
 		case "output": {
 			const val = getExpr(node.expr)(scope);
-			return val == null ? "" : String(val);
+			return val == null ? "" : ctrl.held.value(String(val));
 		}
 		case "set":
 			scope[node.name] = getExpr(node.expr)(scope);
@@ -1246,6 +1341,7 @@ function renderSingleNode(
 			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
 				signal: "none",
 				caller: ctrl.caller,
+				held: asWritten,
 			});
 			scope[node.name] = applyNodeFilters(
 				rendered,
@@ -1259,6 +1355,7 @@ function renderSingleNode(
 			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
 				signal: "none",
 				caller: ctrl.caller,
+				held: asWritten,
 			});
 			const val = applyNodeFilters(rendered, node.filters, scope, getExpr);
 			return val == null ? "" : String(val);
@@ -1285,6 +1382,7 @@ function renderSingleNode(
 				return renderNodes(node.body, child, getExpr, {
 					signal: "none",
 					caller: ctrl.caller,
+					held: asWritten,
 				});
 			};
 			return "";
@@ -1307,7 +1405,7 @@ function renderNodes(
 	nodes: Node[],
 	scope: ExprScope,
 	getExpr: (expr: string) => CompiledExpr,
-	ctrl: RenderControl = { signal: "none" },
+	ctrl: RenderControl,
 ): string {
 	let out = "";
 	for (const node of nodes) {
@@ -1388,17 +1486,18 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 	});
 	if (compiled === null) {
 		log.warn("Failed to build Jinja AOT renderer; falling back to interpreter");
+		return null;
 	}
-	return compiled;
+	return (ctx, held = asWritten) => compiled(ctx, held);
 }
 
 function compileTemplate(template: string): CompiledTemplate {
-	const tokens = lexTemplate(template);
+	const { tokens, refusals, whole } = separateLiveTokens(lexTemplate(template));
 	const ast = new Parser(tokens).parse();
 
 	const aotRender = compileToAot(ast);
 	if (aotRender !== null) {
-		return { ast, render: aotRender };
+		return { ast, render: Object.assign(aotRender, { refusals, whole }) };
 	}
 
 	const compiledExprCache = new Map<string, CompiledExpr>();
@@ -1416,13 +1515,13 @@ function compileTemplate(template: string): CompiledTemplate {
 		globalCompiledExprCache.set(expr, compiled);
 		return compiled;
 	};
-	const render: CompiledJinjaRenderer = (ctx) => {
+	const render: CompiledJinjaRenderer = (ctx, held = asWritten) => {
 		const scope = Object.create(null) as ExprScope;
 		scope["namespace"] = createNamespace;
 		for (const [k, v] of Object.entries(ctx)) scope[k] = v;
-		return renderNodes(ast, scope, getExpr);
+		return renderNodes(ast, scope, getExpr, { signal: "none", held });
 	};
-	return { ast, render };
+	return { ast, render: Object.assign(render, { refusals, whole }) };
 }
 
 export function buildJinjaContext(
@@ -1439,11 +1538,53 @@ export function buildJinjaContext(
 	};
 }
 
+/** Stands for an include tag while the text around it is checked. */
+const INCLUDE_MARK = "\u001einclude\u001e";
+
+/**
+ * An include tag inside a shell or sqlite placeholder would insert a file into it. An
+ * included file must not leave one open either.
+ */
+function refuseIncludeInLiveText(
+	config: ShotputConfig,
+	template: string,
+	included: boolean,
+): void {
+	if (!hasRun(config)) return;
+	const marked = template.replace(INCLUDE_TAG_RE, INCLUDE_MARK);
+	const tokens = joinTextTokens(lexTemplate(marked));
+	for (const [index, token] of tokens.entries()) {
+		if (token.type !== "text") continue;
+		const parts = token.value.split(INCLUDE_MARK);
+		const endsFile = included && index === tokens.length - 1;
+		for (const part of endsFile ? parts : parts.slice(0, -1)) {
+			refuseFirst(config, scanTemplate(part, "file").refusals);
+		}
+	}
+}
+
+/** Render with the references and marks of this run. */
+export function renderJinja(
+	renderer: CompiledJinjaRenderer,
+	config: ShotputConfig,
+): string {
+	refuseFirst(config, renderer.refusals);
+	return renderer(buildJinjaContext(config), {
+		live: (placeholder) => liveReference(config, placeholder),
+		value: (text) => holdValue(config, text, renderer.whole),
+	});
+}
+
 export async function resolveTemplateIncludes(
 	template: string,
 	templateDir: string,
 	depth = 0,
+	config?: ShotputConfig,
 ): Promise<string> {
+	const activeConfig =
+		config ?? createConfig({ allowedBasePaths: [templateDir] });
+	refuseIncludeInLiveText(activeConfig, template, depth > 0);
+
 	if (depth >= MAX_INCLUDE_DEPTH || !template.includes("include")) {
 		return template;
 	}
@@ -1468,12 +1609,17 @@ export async function resolveTemplateIncludes(
 	for (let i = matches.length - 1; i >= 0; i--) {
 		const current = matches[i];
 		if (current === undefined) continue;
-		const filePath = join(templateDir, current.path);
+		const filePath = await validateRealPath(
+			activeConfig,
+			current.path,
+			templateDir,
+		);
 		const included = await Bun.file(filePath).text();
 		const resolved = await resolveTemplateIncludes(
 			included,
 			dirname(filePath),
 			depth + 1,
+			activeConfig,
 		);
 		result =
 			result.slice(0, current.index) +
@@ -1500,13 +1646,14 @@ export async function renderJinjaTemplate(
 	config: ShotputConfig,
 	precompiled?: CompiledJinjaRenderer,
 ): Promise<string> {
-	const ctx = buildJinjaContext(config);
 	if (precompiled !== undefined) {
-		return precompiled(ctx);
+		return renderJinja(precompiled, config);
 	}
 	const resolvedTemplate = await resolveTemplateIncludes(
 		template,
 		config.templateDir,
+		0,
+		config,
 	);
-	return getCompiledJinjaRenderer(resolvedTemplate)(ctx);
+	return renderJinja(getCompiledJinjaRenderer(resolvedTemplate), config);
 }

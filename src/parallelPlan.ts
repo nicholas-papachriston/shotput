@@ -2,6 +2,14 @@ import type { ShotputConfig } from "./config";
 import { FORMAT_PATH_PREFIX_REGEX } from "./format";
 import { getLogger } from "./logger";
 import { resolveTemplatePath } from "./pathResolve";
+import { placeholderPath, scanPlaceholders } from "./placeholders";
+import {
+	findReferences,
+	isOutsideLiveText,
+	PlaceholderError,
+	refuseInHost,
+	restoreText,
+} from "./heldText";
 import { findTemplateType } from "./template";
 import { TemplateType } from "./types";
 
@@ -18,6 +26,8 @@ export interface TemplateTask {
 	estimatedLength?: number;
 	priority: number;
 	isCycle?: boolean;
+	/** It stands inside another placeholder, so its text is a part of a path. */
+	isNested?: boolean;
 	needsCompression?: boolean;
 	compressionBudget?: number;
 }
@@ -43,6 +53,61 @@ export function calculatePriority(type: TemplateType, index: number): number {
 	return (typePriority[type] ?? 100) + index * 0.01;
 }
 
+interface PlannedMatch {
+	match: string;
+	index: number;
+	/** The placeholder as written in the template, when `match` refers to it */
+	live?: string;
+	isNested?: boolean;
+}
+
+function findMatches(content: string, config: ShotputConfig): PlannedMatch[] {
+	const matches: PlannedMatch[] = scanPlaceholders(content).spans.map(
+		({ start, end }) => ({ match: content.slice(start, end), index: start }),
+	);
+	const references = findReferences(config, content);
+	if (references.length === 0) return matches;
+	let last = 0;
+	let isNested = false;
+	for (const { start, end, placeholder } of references) {
+		const before = content.slice(last, start);
+		const open = before.lastIndexOf("{{");
+		isNested =
+			!before.includes("}", Math.max(open, 0)) && (isNested || open !== -1);
+		matches.push({
+			match: content.slice(start, end),
+			index: start,
+			live: placeholder,
+			isNested,
+		});
+		last = end;
+	}
+	return matches.sort((a, b) => a.index - b.index);
+}
+
+/** The path is not read further: its source is known from the template. */
+function liveTask(
+	{ match, index: matchIndex, isNested }: PlannedMatch,
+	path: string,
+	basePath: string,
+	originalIndex: number,
+	expandingPaths: Set<string> | undefined,
+): TemplateTask {
+	const isCycle = expandingPaths?.has(path) === true;
+	const type = isCycle ? TemplateType.File : TemplateType.Custom;
+	return {
+		type,
+		path,
+		match,
+		matchIndex,
+		basePath,
+		originalIndex,
+		priority: calculatePriority(type, originalIndex),
+		isCycle,
+		isNested,
+	};
+}
+
 /**
  * Parse template content to extract all template patterns in document order.
  */
@@ -52,28 +117,7 @@ export async function planTemplates(
 	config: ShotputConfig,
 	expandingPaths?: Set<string>,
 ): Promise<TemplateTask[]> {
-	const matchesWithIndex: { match: string; index: number }[] = [];
-	let pos = 0;
-	while (pos < content.length) {
-		const open = content.indexOf("{{", pos);
-		if (open === -1) break;
-		let searchFrom = open + 2;
-		let matched = false;
-		while (searchFrom < content.length) {
-			const close = content.indexOf("}}", searchFrom);
-			if (close === -1) break;
-			const inner = content.slice(open + 2, close);
-			if (!inner.includes("}")) {
-				const match = content.slice(open, close + 2);
-				matchesWithIndex.push({ match, index: open });
-				pos = close + 2;
-				matched = true;
-				break;
-			}
-			searchFrom = close + 1;
-		}
-		if (!matched) pos = open + 1;
-	}
+	const matchesWithIndex = findMatches(content, config);
 
 	if (matchesWithIndex.length === 0) {
 		return [];
@@ -82,8 +126,17 @@ export async function planTemplates(
 	const tasks: TemplateTask[] = [];
 
 	for (let i = 0; i < matchesWithIndex.length; i++) {
-		const { match, index: matchIndex } = matchesWithIndex[i];
-		const rawPath = match.slice(2, -2).trim();
+		const { match, index: matchIndex, live } = matchesWithIndex[i];
+		const rawPath = restoreText(config, placeholderPath(live ?? match));
+
+		if (live !== undefined) {
+			tasks.push(
+				liveTask(matchesWithIndex[i], rawPath, basePath, i, expandingPaths),
+			);
+			continue;
+		}
+		if (isOutsideLiveText(config, rawPath)) continue;
+
 		const formatMatch = rawPath.match(FORMAT_PATH_PREFIX_REGEX);
 
 		if (formatMatch) {
@@ -124,6 +177,10 @@ export async function planTemplates(
 				continue;
 			}
 
+			if (templateType === TemplateType.Http) {
+				refuseInHost(config, placeholderPath(match));
+			}
+
 			if (templateType === TemplateType.Custom) {
 				path = rawPath;
 			}
@@ -138,6 +195,7 @@ export async function planTemplates(
 				priority: calculatePriority(templateType, i),
 			});
 		} catch (error) {
+			if (error instanceof PlaceholderError) throw error;
 			log.warn(`Failed to determine template type for ${path}: ${error}`);
 		}
 	}

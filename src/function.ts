@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import type { ShotputConfig } from "./config";
+import { restoreText } from "./heldText";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
 import { SecurityError, validateFunction } from "./security";
@@ -51,7 +52,12 @@ export const handleFunction = async (
 		}
 
 		// Execute the function. It should return { operationResults, combinedRemainingCount }
-		const functionResult = await fn(result, path, match, remainingLength);
+		const functionResult = await fn(
+			restoreText(config, result),
+			path,
+			restoreText(config, match),
+			remainingLength,
+		);
 
 		if (
 			!functionResult ||
@@ -72,7 +78,7 @@ export const handleFunction = async (
 		} else {
 			log.error(`Failed to execute function ${path}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message: `[Error executing function ${path}]`,
 		});
 	}

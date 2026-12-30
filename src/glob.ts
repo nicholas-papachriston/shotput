@@ -10,6 +10,7 @@ import {
 	preferOkfDocument,
 } from "./okf";
 import { SecurityError, validatePath } from "./security";
+import { recordTemplate } from "./heldText";
 
 const log = getLogger("glob");
 const WILDCARD_CHARS = /[*?\[\]]/;
@@ -68,19 +69,25 @@ export const handleGlob = async (
 					);
 				}
 
+				const content = recordTemplate(
+					config,
+					processed.content,
+					fileHeader.length,
+				);
+
 				return {
-					operationResults: result.replace(match, processed.content),
+					operationResults: result.replace(match, () => content),
 					combinedRemainingCount: processed.remainingLength,
-					replacement: processed.content,
+					replacement: content,
 					okf: preferred.okf,
 				};
 			}
 
-			// File doesn't exist, return empty
-			return {
-				operationResults: result.replace(match, ""),
-				combinedRemainingCount: remainingLength,
-			};
+			const error = new Error(`File not found: ${validatedFilePath}`);
+			log.error(error.message);
+			return handlerErrorResult(config, result, match, remainingLength, error, {
+				path,
+			});
 		}
 
 		const glob = new Glob(path);
@@ -121,7 +128,9 @@ export const handleGlob = async (
 					);
 				}
 
-				chunks.push(processed.content);
+				chunks.push(
+					recordTemplate(config, processed.content, fileHeader.length),
+				);
 				currentRemaining = processed.remainingLength;
 				if (preferred.okf) {
 					okfDocuments.push({
@@ -141,7 +150,7 @@ export const handleGlob = async (
 
 		const combinedContent = chunks.join("");
 		return {
-			operationResults: result.replace(match, combinedContent),
+			operationResults: result.replace(match, () => combinedContent),
 			combinedRemainingCount: currentRemaining,
 			replacement: combinedContent,
 			okfDocuments: okfDocuments.length > 0 ? okfDocuments : undefined,
@@ -152,7 +161,7 @@ export const handleGlob = async (
 		} else {
 			log.error(`Error processing glob pattern ${path}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message: `[Error processing glob ${path}]`,
 		});
 	}

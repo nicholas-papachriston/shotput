@@ -4,6 +4,7 @@ import { getLogger } from "../logger";
 import { parseYamlFrontmatterObject } from "../okf";
 import { interpolationStream } from "../runtime/interpolationStream";
 import { validatePath } from "../security";
+import { recordTemplate } from "../heldText";
 import { consumeStreamToString } from "../streamUtils";
 import type { ShotputOutput } from "../types";
 import type { SourcePlugin } from "./plugins";
@@ -112,7 +113,7 @@ export const createSubagentPlugin = (): SourcePlugin => ({
 		log.info(`Resolved subagent [${name}]`);
 
 		return {
-			content: body,
+			content: recordTemplate(config, body),
 			remainingLength: remainingLength - usedLength,
 		};
 	},

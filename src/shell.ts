@@ -1,3 +1,4 @@
+import type { ShotputConfig } from "./config";
 import { getLogger } from "./logger";
 import type { SourcePlugin } from "./sources/plugins";
 
@@ -56,9 +57,19 @@ async function runShell(
 	}
 }
 
-export const createShellPlugin = (): SourcePlugin => ({
+const shellPlugins = new WeakSet<SourcePlugin>();
+
+/** True when shell is allowed and its source is registered. */
+export function isShellEnabled(config: ShotputConfig): boolean {
+	return (
+		config.allowShell &&
+		(config.customSources ?? []).some((plugin) => shellPlugins.has(plugin))
+	);
+}
+
+const shellPlugin = (): SourcePlugin => ({
 	name: "shell",
-	canContainTemplates: true,
+	canContainTemplates: false,
 	matches: (rawPath: string) => rawPath.startsWith(SHELL_PREFIX),
 
 	async resolve(ctx) {
@@ -88,3 +99,9 @@ export const createShellPlugin = (): SourcePlugin => ({
 		};
 	},
 });
+
+export const createShellPlugin = (): SourcePlugin => {
+	const plugin = shellPlugin();
+	shellPlugins.add(plugin);
+	return plugin;
+};

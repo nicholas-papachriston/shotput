@@ -6,6 +6,7 @@ import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
 import { type OkfFrontmatter, preferOkfDocument } from "./okf";
 import { SecurityError, validatePath } from "./security";
+import { recordTemplate } from "./heldText";
 
 // Files larger than 1MB will use streaming to avoid memory issues
 const STREAM_THRESHOLD_BYTES = 1024 * 1024;
@@ -65,9 +66,9 @@ export const handleFile = async (
 			config.parseOkf === true,
 			validatedPath,
 		);
-		const fileContent = `filename:${displayPath}:\n${preferred.content}`;
+		const fileHeader = `filename:${displayPath}:\n`;
 		const processed = await processContent(
-			fileContent,
+			fileHeader + preferred.content,
 			remainingLength,
 			config,
 		);
@@ -76,10 +77,16 @@ export const handleFile = async (
 			log.warn(`Content truncated for ${validatedPath} due to length limit`);
 		}
 
+		const content = recordTemplate(
+			config,
+			processed.content,
+			fileHeader.length,
+		);
+
 		return {
-			operationResults: result.replace(match, processed.content),
+			operationResults: result.replace(match, () => content),
 			combinedRemainingCount: processed.remainingLength,
-			replacement: processed.content,
+			replacement: content,
 			okf: preferred.okf,
 		};
 	} catch (error) {
@@ -88,7 +95,7 @@ export const handleFile = async (
 		} else {
 			log.error(`Failed to read file ${path}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			path,
 		});
 	}

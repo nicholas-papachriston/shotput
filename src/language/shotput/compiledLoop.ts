@@ -5,6 +5,14 @@ import {
 	evaluateCondition,
 	getArrayFromExpr,
 } from "./ruleConditions";
+import {
+	HeldText,
+	type Refusal,
+	holdValue,
+	liveReference,
+	scanTemplate,
+} from "../../heldText";
+import { hasNestedPlaceholder } from "../../placeholders";
 import { getVariableValue } from "./variables";
 
 export type LoopVarKey =
@@ -17,8 +25,11 @@ export type LoopVarKey =
 
 export type Segment =
 	| { kind: "literal"; value: string }
-	| { kind: "loopVar"; key: LoopVarKey }
-	| { kind: "variable"; path: string }
+	/** A shell or sqlite placeholder as written in the template */
+	| { kind: "live"; value: string }
+	/** `whole` as in `holdValue` */
+	| { kind: "loopVar"; key: LoopVarKey; whole?: boolean }
+	| { kind: "variable"; path: string; whole?: boolean }
 	| {
 			kind: "conditional";
 			expr: string;
@@ -52,7 +63,9 @@ function parseLiteralRange(
 	content: string,
 	start: number,
 	end: number,
+	whole?: boolean,
 ): Segment[] {
+	const inserted = whole === true ? { whole } : {};
 	const slice = content.slice(start, end);
 	const segments: Segment[] = [];
 	VAR_LOOP_PLACEHOLDER.lastIndex = 0;
@@ -68,9 +81,10 @@ function parseLiteralRange(
 			segments.push({
 				kind: "loopVar",
 				key: loopKind as LoopVarKey,
+				...inserted,
 			});
 		} else {
-			segments.push({ kind: "variable", path: inner });
+			segments.push({ kind: "variable", path: inner, ...inserted });
 		}
 		lastEnd = m.index + m[0].length;
 		m = VAR_LOOP_PLACEHOLDER.exec(slice);
@@ -84,6 +98,8 @@ function parseLiteralRange(
 export interface CompileLoopOptions {
 	engine: "js" | "safe";
 	preParsedBlocks?: ParsedBlock[] | null;
+	/** The text around the content has nested placeholders. */
+	whole?: boolean;
 }
 
 /**
@@ -95,16 +111,17 @@ export function compileLoopBody(
 	options: CompileLoopOptions,
 ): Segment[] {
 	const { engine, preParsedBlocks } = options;
+	const whole = options.whole ?? hasNestedPlaceholder(content);
 	const blocks = preParsedBlocks ?? parseAllBlocks(content);
 	if (blocks.length === 0) {
-		return parseLiteralRange(content, 0, content.length);
+		return parseLiteralRange(content, 0, content.length, whole);
 	}
 	const topLevel = getTopLevelBlocks(blocks);
 	const segments: Segment[] = [];
 	let pos = 0;
 	for (const block of topLevel) {
 		if (pos < block.openStart) {
-			segments.push(...parseLiteralRange(content, pos, block.openStart));
+			segments.push(...parseLiteralRange(content, pos, block.openStart, whole));
 		}
 		const blockContent = content.slice(block.openEnd, block.closeIndex);
 		if (block.kind === "if") {
@@ -119,10 +136,12 @@ export function compileLoopBody(
 				consequent: compileLoopBody(consequentContent, {
 					engine,
 					preParsedBlocks: parseAllBlocks(consequentContent),
+					whole,
 				}),
 				alternate: compileLoopBody(alternateContent, {
 					engine,
 					preParsedBlocks: parseAllBlocks(alternateContent),
+					whole,
 				}),
 				engine,
 			});
@@ -134,15 +153,70 @@ export function compileLoopBody(
 				body: compileLoopBody(blockContent, {
 					engine,
 					preParsedBlocks: blockContentBlocks,
+					whole,
 				}),
 			});
 		}
 		pos = block.closeIndex + block.closeTagLength;
 	}
 	if (pos < content.length) {
-		segments.push(...parseLiteralRange(content, pos, content.length));
+		segments.push(...parseLiteralRange(content, pos, content.length, whole));
 	}
 	return segments;
+}
+
+function separateLiveSegments(segments: Segment[], held: HeldText): Segment[] {
+	return segments.flatMap((segment): Segment[] => {
+		switch (segment.kind) {
+			case "literal":
+				return held
+					.split(segment.value)
+					.map(({ kind, value }) =>
+						kind === "live" ? { kind, value } : { kind: "literal", value },
+					);
+			case "conditional":
+				return [
+					{
+						...segment,
+						consequent: separateLiveSegments(segment.consequent, held),
+						alternate: separateLiveSegments(segment.alternate, held),
+					},
+				];
+			case "each":
+				return [{ ...segment, body: separateLiveSegments(segment.body, held) }];
+			case "live":
+			case "loopVar":
+			case "variable":
+				return [segment];
+			default: {
+				const unknown: never = segment;
+				return unknown;
+			}
+		}
+	});
+}
+
+export interface CompiledRoot {
+	segments: Segment[];
+	/** Why this template must not run */
+	refusals: Refusal[];
+}
+
+/**
+ * Compile a whole template. Its shell and sqlite placeholders become segments
+ * of their own, so each run makes its references from them.
+ */
+export function compileRoot(
+	template: string,
+	engine: "js" | "safe",
+): CompiledRoot {
+	const held = new HeldText();
+	const { pieces, refusals } = scanTemplate(template);
+	const marked = pieces
+		.map(({ kind, value }) => (kind === "live" ? held.add(value) : value))
+		.join("");
+	const segments = compileLoopBody(marked, { engine });
+	return { segments: separateLiveSegments(segments, held), refusals };
 }
 
 export interface LoopState {
@@ -243,12 +317,15 @@ export function renderSegments(
 	for (const seg of segments) {
 		if (seg.kind === "literal") {
 			parts.push(seg.value);
+		} else if (seg.kind === "live") {
+			parts.push(liveReference(config, seg.value));
 		} else if (seg.kind === "loopVar") {
-			parts.push(
-				loopState !== undefined ? resolveLoopVar(seg.key, loopState) : "",
-			);
+			const value =
+				loopState !== undefined ? resolveLoopVar(seg.key, loopState) : "";
+			parts.push(holdValue(config, value, seg.whole));
 		} else if (seg.kind === "variable") {
-			parts.push(getVariableValue(seg.path, config));
+			const value = getVariableValue(seg.path, config);
+			parts.push(holdValue(config, value, seg.whole));
 		} else if (seg.kind === "conditional") {
 			const chosen = evaluateCondition(seg.expr, ctx, seg.engine)
 				? seg.consequent

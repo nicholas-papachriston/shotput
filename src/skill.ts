@@ -4,12 +4,26 @@ import type { ShotputConfig } from "./config";
 import { processContent } from "./content";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
-import { SecurityError, validatePath, validateSkillSource } from "./security";
+import {
+	hasCodedSlash,
+	SecurityError,
+	validatePath,
+	validateSkillSource,
+} from "./security";
+import { recordTemplate } from "./heldText";
+import { safeFetch } from "./webRequest";
 import { parseYaml } from "./yaml";
 
 const log = getLogger("skill");
 
 export const SKILL_TEMPLATE = "skill:";
+const REMOTE_SKILL_PREFIX = "github:";
+const SKILL_HOST = "https://raw.githubusercontent.com";
+
+/** A remote skill is data: placeholders in it stay text. */
+export function isRemoteSkill(path: string): boolean {
+	return path.startsWith(`${SKILL_TEMPLATE}${REMOTE_SKILL_PREFIX}`);
+}
 
 interface SkillFrontmatter {
 	name: string;
@@ -93,11 +107,14 @@ const loadLocalSkill = async (
 	const parsed = parseSkillMd(content);
 
 	// Format the skill content
-	let formattedSkill = `## Skill: ${parsed.frontmatter.name}
+	let formattedSkill = recordTemplate(
+		config,
+		`## Skill: ${parsed.frontmatter.name}
 
 **Description:** ${parsed.frontmatter.description}
 
-${parsed.instructions}`;
+${parsed.instructions}`,
+	);
 
 	// Optionally include reference files
 	if (includeReferences) {
@@ -115,7 +132,7 @@ ${parsed.instructions}`;
 			})) {
 				const refPath = join(refDirValidated, refFile);
 				const refContent = await Bun.file(refPath).text();
-				referenceContent += `\n\n### Reference: ${refFile}\n\n${refContent}`;
+				referenceContent += `\n\n### Reference: ${refFile}\n\n${recordTemplate(config, refContent)}`;
 			}
 
 			if (referenceContent) {
@@ -148,16 +165,31 @@ const loadRemoteSkill = async (
 	// Validate against allowed skill sources
 	validateSkillSource(config, repoPath);
 
-	const baseUrl = `https://raw.githubusercontent.com/${repoPath}/main/skills/${skillName}`;
+	// These can stand for a path separator, or end the path.
+	if (/[%\\?#]/.test(skillName)) {
+		throw new SecurityError(`Invalid remote skill name: ${skillName}`);
+	}
+
+	const root = `${SKILL_HOST}/${repoPath}/main/skills/`;
+	const baseUrl = `${root}${skillName}`;
+	const load = (url: string): Promise<Response> =>
+		safeFetch(config, url, {
+			headers: { Accept: "text/plain" },
+			signal: AbortSignal.timeout(config.httpTimeout),
+			check: (target) => {
+				const isBelow = `${target.origin}${target.pathname}`.startsWith(root);
+				if (!isBelow || hasCodedSlash(target)) {
+					throw new SecurityError(
+						`Remote skill is outside its repository: ${skillName}`,
+					);
+				}
+			},
+		});
 	const skillUrl = `${baseUrl}/SKILL.md`;
 
 	log.info(`Fetching remote skill from: ${skillUrl}`);
 
-	const response = await fetch(skillUrl, {
-		headers: {
-			Accept: "text/plain",
-		},
-	});
+	const response = await load(skillUrl);
 
 	if (!response.ok) {
 		throw new Error(
@@ -189,10 +221,7 @@ ${parsed.instructions}`;
 
 		for (const refFile of commonReferences) {
 			try {
-				const refUrl = `${baseUrl}/reference/${refFile}`;
-				const refResponse = await fetch(refUrl, {
-					headers: { Accept: "text/plain" },
-				});
+				const refResponse = await load(`${baseUrl}/reference/${refFile}`);
 
 				if (refResponse.ok) {
 					const refContent = await refResponse.text();
@@ -232,8 +261,8 @@ const parseSkillPath = (
 	const cleanPath = includeReferences ? path.slice(0, -5) : path;
 
 	// Check for github: prefix
-	if (cleanPath.startsWith("github:")) {
-		const githubPath = cleanPath.slice(7); // Remove "github:"
+	if (cleanPath.startsWith(REMOTE_SKILL_PREFIX)) {
+		const githubPath = cleanPath.slice(REMOTE_SKILL_PREFIX.length);
 		const parts = githubPath.split("/");
 
 		if (parts.length < 3) {
@@ -311,7 +340,7 @@ export const handleSkill = async (
 		}
 
 		return {
-			operationResults: result.replace(match, processed.content),
+			operationResults: result.replace(match, () => processed.content),
 			combinedRemainingCount: processed.remainingLength,
 			replacement: processed.content,
 		};
@@ -321,7 +350,7 @@ export const handleSkill = async (
 		} else {
 			log.error(`Failed to load skill ${skillPath}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message: `[Error loading skill: ${skillPath}]`,
 		});
 	}
