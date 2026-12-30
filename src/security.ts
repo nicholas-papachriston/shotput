@@ -129,6 +129,20 @@ export function isWithinDir(target: string, dir: string): boolean {
 }
 
 /**
+ * Keeps a named file inside the folder for its kind, for example a command
+ * inside `commandsDir`.
+ */
+export function validateInFolder(
+	filePath: string,
+	folder: string,
+	name: string,
+): void {
+	if (!isWithinDir(resolve(filePath), resolve(folder))) {
+		throw new SecurityError(`${name} is outside its folder`);
+	}
+}
+
+/**
  * Validates an include path against `config.allowedBasePaths` after resolving
  * symbolic links via `realpath`. Preserves `join(basePath, filePath)` semantics
  * so leading slashes resolve relative to `basePath` and `..` segments that stay

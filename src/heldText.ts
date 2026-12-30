@@ -70,7 +70,7 @@ function liveKind(path: string): LiveKind | undefined {
 
 export interface Refusal {
 	/** A refusal of a live placeholder counts only while its kind is enabled. */
-	kind: LiveKind | "block" | "host";
+	kind: LiveKind | "block" | "target";
 	message: string;
 }
 
@@ -93,13 +93,6 @@ function blockRefusal(tag: string): Refusal {
 	return {
 		kind: "block",
 		message: `Nothing can be inserted into a block tag. Name the value in the expression, for example context.name or params.name. ${shown(tag)}`,
-	};
-}
-
-function hostRefusal(address: string): Refusal {
-	return {
-		kind: "host",
-		message: `Nothing can be inserted into the host of a web address. Write the host out in full, with a slash before the value, or use a value for the whole host. ${shown(address)}`,
 	};
 }
 
@@ -507,26 +500,38 @@ export function refuseFirst(
 	throw error;
 }
 
-/** The scheme and the host of an address, also with extra slashes. */
-const ADDRESS_START = /^([^/\\?#]*:)[/\\]+([^/\\?#]*)/;
+/** A path as the template writes it, divided at each inserted value. */
+export interface WrittenPath {
+	parts: string[];
+	/** Stands for a value when the parts are joined */
+	inserted: string;
+}
 
-/**
- * Fail the run when a value stands in a host that the template began to write:
- * it could end that host or make it longer. `path` is the held form.
- */
-export function refuseInHost(config: ShotputConfig, path: string): void {
+/** Undefined when nothing was inserted into the path. */
+export function writtenPath(
+	config: ShotputConfig,
+	path: string,
+): WrittenPath | undefined {
 	const held = runs.get(config)?.held;
-	if (held === undefined || !held.isIn(path)) return;
-	const written = held
-		.split(path)
-		.map(({ kind, value }) => (kind === "value" ? HOLD : value))
-		.join("")
-		.replace(/[\t\r\n]/g, "");
-	const [, scheme = "", host = ""] = written.match(ADDRESS_START) ?? [];
-	const hasOwnHost = host.replaceAll(HOLD, "") !== "";
-	if (hasOwnHost && `${scheme}${host}`.includes(HOLD)) {
-		refuseFirst(config, [hostRefusal(written.replaceAll(HOLD, "{{...}}"))]);
+	if (held === undefined || !held.isIn(path)) return undefined;
+	const parts = [""];
+	for (const { kind, value } of held.split(path)) {
+		if (kind === "value") parts.push("");
+		else parts.push(`${parts.pop() ?? ""}${value}`);
 	}
+	return parts.length > 1 ? { parts, inserted: HOLD } : undefined;
+}
+
+/** Fail the run because of a value in this placeholder. */
+export function refusePlaceholder(
+	config: ShotputConfig,
+	message: string,
+	{ parts }: WrittenPath,
+): void {
+	const path = parts.join("{{...}}");
+	refuseFirst(config, [
+		{ kind: "target", message: `${message} ${shown(path)}` },
+	]);
 }
 
 export function throwIfRefused(config: ShotputConfig): void {

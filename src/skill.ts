@@ -7,6 +7,7 @@ import { getLogger } from "./logger";
 import {
 	hasCodedSlash,
 	SecurityError,
+	validateInFolder,
 	validatePath,
 	validateSkillSource,
 } from "./security";
@@ -94,7 +95,7 @@ const loadLocalSkill = async (
 	const skillDir = join(skillsDir, skillName);
 	const skillFile = join(skillDir, "SKILL.md");
 
-	// Validate skill path for security
+	validateInFolder(skillFile, skillsDir, `Skill ${skillName}`);
 	const validatedPath = validatePath(config, skillFile);
 
 	const file = Bun.file(validatedPath);
