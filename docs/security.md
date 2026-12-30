@@ -155,6 +155,17 @@ shotput()
   .allowedDomains(["api.github.com", "api.example.com"])
 ```
 
+The allow list compares hosts:
+
+| Entry | Allows |
+|-------|--------|
+| `example.com` | This host, on the standard port |
+| `.example.com` | Every name below `example.com`, not `example.com` itself |
+| `example.com:8443` | This host on this port |
+| `example.com/api` | `/api` and everything below it, but no path with `%2f` or `%5c` |
+
+An entry that cannot be read, such as `https://example.com`, `*.example.com` or an empty one (also from a comma at the end of `ALLOWED_DOMAINS`), is an error, and no request is sent.
+
 ### Request Timeouts
 
 Set appropriate timeouts to prevent resource exhaustion:
@@ -170,15 +181,25 @@ shotput()
 Shotput can be used to make HTTP requests. Prevent SSRF attacks:
 
 ```typescript
-// BAD: Can access internal services
+// BAD: Can read every public host
 shotput().allowHttp(true).allowedDomains([])
 
 // GOOD: Explicit external-only allowlist
-// Do NOT allow: localhost, 127.0.0.1, 10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12
 shotput()
   .allowHttp(true)
   .allowedDomains(["api.external-service.com"])
 ```
+
+**What Shotput enforces**, for web pages, for the length planning and for remote skills:
+
+- The name of the host is looked up, and every address of it must be public. A name without an address is refused. This also holds for hosts in `allowedDomains`.
+- The request goes to an address that was checked. The certificate must be for the name in the URL.
+- A redirect is a new request with the same checks. At most five are followed. A login in the URL and other headers do not go to another origin.
+- `httpTimeout` is one limit for the look-up, all redirects and the page.
+
+To use an internal page, read it in your own code and pass it as a context value.
+
+**With a proxy** (`HTTP_PROXY`, `HTTPS_PROXY`), the host is still looked up on this machine, and the proxy gets the address in place of the name. `NO_PROXY` is compared with the address too.
 
 **Additional Protection:**
 
@@ -270,7 +291,7 @@ Placeholders, blocks and section markers in them appear in the output as they ar
 
 **A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, and a value that is the whole path can also name a function file when functions are allowed. Allow only the values that you expect. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
 
-**A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
+**A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. A value also cannot be a part of a host that the template begins to write: `{{https://api.example.com{{context.x}}}}` fails the run. It can stand after the first slash, or be the whole host or address; `allowedDomains` then says which hosts it can name. In a path, use `encodeURIComponent` on the value in your own code, because `..` or `?` in it can lead to another page of that host. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
 
 ```typescript
 const rows = db.query("SELECT name FROM users WHERE team = ?").all(team);
@@ -282,7 +303,7 @@ await shotput().template("{{context.rows}}").context({ rows: JSON.stringify(rows
 
 With `outputMode` "sectioned" or "messages", the sections are still read after such a change when no inserted text has a section marker in it and the change leaves all section markers as they were. In other cases the run fails with an error that names the hook or compressor. Change the values before the run then, or change the sections in a `preOutput` hook.
 
-When no inserted text has a brace, all of the changed text counts as template text. A section marker or placeholder that a hook writes there is read, so do not build one from a value.
+When no inserted text has a brace, all of the changed text counts as template text. A section marker that a hook writes there is read, and so is a placeholder that a `postResolveSource` hook writes. Do not build one from a value. A placeholder that a `postAssembly` hook writes stays text.
 
 ## Shell Execution Security
 
@@ -497,6 +518,8 @@ shotput()
   ])
 ```
 
+A remote skill is read only from the `skills` folder of its repository, also after a redirect. A skill name with `%`, `\`, `?` or `#` is refused. `allowHttp` and `allowedDomains` do not apply to remote skills.
+
 ### Supply Chain Security
 
 **Risks of remote skills:**
@@ -658,8 +681,8 @@ const base = shotput()
 
 **Mitigation:**
 
+- Private and local addresses are refused by Shotput
 - Use `allowedDomains` whitelist
-- Never allow `localhost`, `127.0.0.1`, or internal IPs
 - Use network-level controls
 
 ### 3. Credential Exposure
