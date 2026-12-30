@@ -317,6 +317,34 @@ for (const [renderer, extra] of renderers) {
 		}
 	});
 
+	describe(`operators and names, ${renderer}`, () => {
+		const cases: [string, string][] = [
+			["{{ no | default('||') }}", "||"],
+			["{{ '||' | upper }}", "||"],
+			["{{ (no || 'a') | upper }}", "A"],
+			["{{ no | default(no || 'd') | upper }}", "D"],
+			["{{ no || 'd' }}", "d"],
+			["{{ u.or + 1 }}", "3"],
+			["{{ {or: 1}.or }}", "1"],
+			["{{ {and: 1, not: 2}.not }}", "2"],
+			["{{ u?.or }}", "2"],
+			["{{ no ?? 'd' }}", "d"],
+			["{% if not u?.or %}y{% else %}n{% endif %}", "n"],
+			["{% if not no ?? 'd' %}y{% else %}n{% endif %}", "n"],
+			[
+				"{% macro b() %}B{% endmacro %}{% macro v(x) %}{{ x }}{{ caller() }}{% endmacro %}{% call v(b()) %}C{% endcall %}",
+				"BC",
+			],
+		];
+		for (const [template, expected] of cases) {
+			it(template, async () => {
+				const out = await run(template + extra, { u: { or: 2 } });
+				expect(out.error).toBeUndefined();
+				expect(out.content).toBe(expected);
+			});
+		}
+	});
+
 	describe(`the output of CPython Jinja2, ${renderer}`, () => {
 		const read = (file: string) =>
 			JSON.parse(readFileSync(join(CONFORMANCE, file), "utf8"));

@@ -1554,9 +1554,10 @@ function rewriteNamespaceExpr(trimmed: string): string | null {
 	return `__namespace({${pairs.join(",")}})`;
 }
 
-/** The parts of a filter chain. `||` is not one. */
+/** The parts of a filter chain. `||` leaves an empty part and is not one. */
 function splitFilters(expr: string): string[] {
-	return expr.includes("||") ? [expr] : splitTopLevel(expr, "|");
+	const parts = splitTopLevel(expr, "|");
+	return parts.includes("") ? [expr] : parts;
 }
 
 /**
