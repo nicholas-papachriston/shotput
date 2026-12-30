@@ -1,0 +1,324 @@
+{
+	"files": {
+		"base.j2": "A{% block a %}pa{% endblock %}Z",
+		"raw.j2": "{% raw %}PARENT{% endraw %}[{% block a %}{% endblock %}]",
+		"loop.j2": "{% for i in xs %}{% block a %}{{ i }}{% endblock %}{% endfor %}",
+		"scoped.j2": "{% for i in xs %}{% block a scoped %}{{ i }}{{ loop.index }}{% endblock %}{% endfor %}",
+		"self.j2": "{% block t %}T{% endblock %}-{{ self.t() }}",
+		"nest.j2": "A{% block b %}base{% block in %}IN{% endblock %}{% endblock %}Z",
+		"mid.j2": "{% extends 'nest.j2' %}{% block in %}MID{% endblock %}",
+		"top.j2": "{% set v = 'P' %}[{{ v }}{{ w }}{% block a %}{{ v }}{% endblock %}]",
+		"macro.j2": "{{ f() }}{% block a %}{{ f() }}{% endblock %}",
+		"upper.j2": "{% filter upper %}{% block a %}x{% endblock %}{% endfilter %}",
+		"inc.j2": "<{% block a %}I{% endblock %}{{ self.a() }}>",
+		"two.j2": "1{% block a %}a{% endblock %}2{% block b %}b{% endblock %}3",
+		"dollar.j2": "{% block a %}$$ $& $' $`{% endblock %}",
+		"sets.j2": "{% block a %}{% set v = 1 %}{% block b scoped %}{{ v }}{% endblock %}{% block c %}[{{ v }}]{% endblock %}{% endblock %}"
+	},
+	"cases": [
+		{
+			"name": "super_alone",
+			"template": "{% extends 'base.j2' %}{% block a %}[{{ super() }}]{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_with_filter",
+			"template": "{% extends 'base.j2' %}{% block a %}[{{ super() | upper }}]{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_in_a_condition",
+			"template": "{% extends 'base.j2' %}{% block a %}{% if super() == 'pa' %}y{% endif %}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_twice",
+			"template": "{% extends 'base.j2' %}{% block a %}{{ super() }}{{ super() }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_in_a_loop",
+			"template": "{% extends 'base.j2' %}{% block a %}{% for i in xs %}{{ super() }}{% endfor %}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_in_a_macro",
+			"template": "{% extends 'base.j2' %}{% block a %}{% macro s() %}{{ super() }}{% endmacro %}{{ s() }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_in_a_filter_block",
+			"template": "{% extends 'base.j2' %}{% block a %}{% filter upper %}{{ super() }}{% endfilter %}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_in_a_set",
+			"template": "{% extends 'base.j2' %}{% block a %}{% set s = super() %}{{ s }}{{ s }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_joined",
+			"template": "{% extends 'base.j2' %}{% block a %}{{ super() + '!' }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_super",
+			"template": "{% extends 'mid.j2' %}{% block in %}{{ super.super() }}{{ super() }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_of_a_middle_file",
+			"template": "{% extends 'mid.j2' %}{% block in %}X{{ super() }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_of_an_outer_block",
+			"template": "{% extends 'mid.j2' %}{% block b %}B{{ super() }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_with_dollar_signs",
+			"template": "{% extends 'dollar.j2' %}{% block a %}{{ super() }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "tag_in_a_string",
+			"template": "{% extends 'base.j2' %}{% block a %}{{ '{% block q %}' }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "raw_in_both_files",
+			"template": "{% extends 'raw.j2' %}{% block a %}{% raw %}CHILD{% endraw %}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "loop_name_not_seen",
+			"template": "{% extends 'loop.j2' %}{% block a %}<{{ i }}>{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "loop_name_seen_when_scoped",
+			"template": "{% extends 'scoped.j2' %}{% block a %}<{{ i }}{{ loop.index }}>{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "super_of_a_scoped_block",
+			"template": "{% extends 'scoped.j2' %}{% block a %}<{{ super() }}>{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "block_in_a_loop",
+			"template": "{% for i in xs %}{% block a %}<{{ i }}>{% endblock %}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "self_of_a_child",
+			"template": "{% extends 'self.j2' %}{% block t %}U{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "self_alone",
+			"template": "{% block t %}T{% endblock %}-{{ self.t() }}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "self_in_a_macro",
+			"template": "{% macro k() %}{{ self.a() }}{% endmacro %}{% block a %}A{% endblock %}{{ k() }}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "block_in_a_false_condition",
+			"template": "{% if no %}{% block a %}x{% endblock %}{% endif %}y",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "child_block_in_a_false_condition",
+			"template": "{% extends 'base.j2' %}{% if no %}{% block a %}B{% endblock %}{% endif %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "set_in_a_child",
+			"template": "{% extends 'base.j2' %}{% set v = 'V' %}{% block a %}{{ v }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "set_in_a_condition_of_a_child",
+			"template": "{% extends 'base.j2' %}{% if xs %}{% set v = 'V' %}{% endif %}{% block a %}{{ v }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "set_in_both_files",
+			"template": "{% extends 'top.j2' %}{% set v = 'C' %}{% set w = 'W' %}{% block a %}{{ v }}{{ w }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "set_stays_in_the_block",
+			"template": "{% set v = 1 %}{% block a %}{% set v = 2 %}{{ v }}{% endblock %}{{ v }}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "set_and_inner_blocks",
+			"template": "{% extends 'sets.j2' %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "macro_of_a_child",
+			"template": "{% extends 'macro.j2' %}{% macro f() %}F{% endmacro %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "text_around_extends",
+			"template": "pre{% extends 'base.j2' %}post{{ xs }}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "child_text_in_a_caught_block",
+			"template": "{% extends 'upper.j2' %}{% block a %}y{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "two_blocks",
+			"template": "{% extends 'two.j2' %}{% block b %}B{% endblock %} {% block a %}A{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "block_in_a_child_block",
+			"template": "{% extends 'two.j2' %}{% block a %}[{% block n %}n{% endblock %}]{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "name_after_endblock",
+			"template": "{% extends 'base.j2' %}{% block a %}B{% endblock a %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "block_of_an_included_file",
+			"template": "{% extends 'base.j2' %}{% block a %}{% include 'inc.j2' %}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "included_twice",
+			"template": "{% block a %}O{% endblock %}{% include 'inc.j2' %}{% include 'inc.j2' %}{{ self.a() }}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "extends_in_a_comment",
+			"template": "{# {% extends 'none.j2' %} #}{% raw %}{% extends 'none.j2' %}{% endraw %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		}
+	]
+}

@@ -1,13 +1,43 @@
-import { type Refusal, scanTemplate } from "../../heldText";
+import {
+	type Follower,
+	type Refusal,
+	crossingRefusal,
+	scanTemplate,
+} from "../../heldText";
 import { hasNestedPlaceholder, scanPlaceholders } from "../../placeholders";
+import { isBlockCall } from "./blockCalls";
 
 const ENDRAW_TAG_RE = /\{%(-?)\s*endraw\s*(-?)%\}/g;
+
+/** One use of a file: a file that is included twice counts twice. */
+export interface TemplateUnit {
+	/** Relative to the template folder; the template itself is `template` */
+	name: string;
+	included: boolean;
+}
+
+export interface Place {
+	unit: TemplateUnit;
+	line: number;
+}
+
+/** A template that must not run, with the reason for its author. */
+export class JinjaTemplateError extends Error {
+	constructor(message: string, at?: Place) {
+		super(
+			at === undefined ? message : `${at.unit.name}:${at.line}: ${message}`,
+		);
+		this.name = "JinjaTemplateError";
+	}
+}
 
 export type TemplateToken =
 	| { type: "text"; value: string }
 	| { type: "live"; value: string }
-	| { type: "output"; expr: string }
-	| { type: "statement"; tag: string; payload: string };
+	| { type: "output"; expr: string; at: Place }
+	| { type: "statement"; tag: string; payload: string; at: Place }
+	/** Around the tokens of an included file */
+	| { type: "file"; edge: "start" | "end" };
 
 function parseTagAndPayload(stmtInner: string): {
 	tag: string;
@@ -88,8 +118,25 @@ function lexRawBlock(
 		: afterEndRaw;
 }
 
-export function lexTemplate(template: string): TemplateToken[] {
+/** The line of each position; the positions have to go up. */
+function lineCounter(template: string): (position: number) => number {
+	let line = 1;
+	let next = template.indexOf("\n");
+	return (position) => {
+		while (next !== -1 && next < position) {
+			line++;
+			next = template.indexOf("\n", next + 1);
+		}
+		return line;
+	};
+}
+
+export function lexTemplate(
+	template: string,
+	unit: TemplateUnit = { name: "template", included: false },
+): TemplateToken[] {
 	const tokens: TemplateToken[] = [];
+	const lineAt = lineCounter(template);
 	let cursor = 0;
 	let textStart = 0;
 	const len = template.length;
@@ -134,6 +181,7 @@ export function lexTemplate(template: string): TemplateToken[] {
 			tokens.push({
 				type: "output",
 				expr: template.slice(innerStart, innerEnd).trim(),
+				at: { unit, line: lineAt(braceIdx) },
 			});
 			cursor = trimRight ? skipLeadingSpace(template, afterClose) : afterClose;
 			textStart = cursor;
@@ -144,7 +192,12 @@ export function lexTemplate(template: string): TemplateToken[] {
 				cursor = lexRawBlock(template, afterClose, trimRight, tokens);
 				textStart = cursor;
 			} else {
-				tokens.push({ type: "statement", tag, payload });
+				tokens.push({
+					type: "statement",
+					tag,
+					payload,
+					at: { unit, line: lineAt(braceIdx) },
+				});
 				cursor = trimRight
 					? skipLeadingSpace(template, afterClose)
 					: afterClose;
@@ -160,7 +213,7 @@ export function lexTemplate(template: string): TemplateToken[] {
 }
 
 /** Raw blocks and comments leave neighbouring text tokens: make each run one. */
-export function joinTextTokens(tokens: TemplateToken[]): TemplateToken[] {
+function joinTextTokens(tokens: TemplateToken[]): TemplateToken[] {
 	const out: TemplateToken[] = [];
 	let texts: string[] = [];
 	const flush = (): void => {
@@ -177,6 +230,58 @@ export function joinTextTokens(tokens: TemplateToken[]): TemplateToken[] {
 	}
 	flush();
 	return out;
+}
+
+/** Where text of another block or file follows or comes before. */
+function isBorder(token: TemplateToken): boolean {
+	if (token.type === "output") return isBlockCall(token.expr);
+	return token.type === "statement" && BORDER_TAGS.has(token.tag);
+}
+
+const BORDER_TAGS = new Set(["block", "endblock", "extends"]);
+
+function openPlaceholder(text: string): string | undefined {
+	const { openStart } = scanPlaceholders(text);
+	if (openStart !== -1) return text.slice(openStart);
+	return text.endsWith("{") ? "{" : undefined;
+}
+
+/**
+ * Find the placeholders that go over the border of a block or a file. A value
+ * counts as a letter. An included file can stand inside a placeholder of the
+ * text around it, but not leave one open.
+ */
+function findCrossings(tokens: TemplateToken[]): Refusal[] {
+	const refusals: Refusal[] = [];
+	const outer: string[] = [];
+	let parts: string[] = [];
+	const check = (): void => {
+		const open = openPlaceholder(parts.join(""));
+		if (open !== undefined) refusals.push(crossingRefusal(open));
+		parts = [];
+	};
+	for (const token of tokens) {
+		if (token.type === "text" || token.type === "live") {
+			parts.push(token.value);
+		} else if (token.type === "file" && token.edge === "start") {
+			outer.push(parts.join(""));
+			parts = [];
+		} else if (token.type === "file") {
+			check();
+			parts = [outer.pop() ?? "", "x"];
+		} else if (isBorder(token)) {
+			check();
+		} else if (token.type === "output") {
+			parts.push("x");
+		}
+	}
+	return refusals;
+}
+
+/** What is inserted between a text and the token after it. */
+function followerOf(token: TemplateToken | undefined): Follower {
+	if (token === undefined) return undefined;
+	return token.type === "file" && token.edge === "start" ? "file" : "value";
 }
 
 /**
@@ -198,8 +303,7 @@ export function separateLiveTokens(lexed: TemplateToken[]): {
 			out.push(token);
 			continue;
 		}
-		const follower = i + 1 < tokens.length ? "value" : undefined;
-		const scan = scanTemplate(token.value, follower);
+		const scan = scanTemplate(token.value, followerOf(tokens[i + 1]));
 		refusals.push(...scan.refusals);
 		whole ||=
 			scanPlaceholders(token.value).openStart !== -1 ||
@@ -208,5 +312,6 @@ export function separateLiveTokens(lexed: TemplateToken[]): {
 			out.push({ type: kind, value });
 		}
 	}
+	refusals.push(...findCrossings(tokens));
 	return { tokens: out, refusals, whole };
 }

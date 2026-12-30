@@ -289,7 +289,7 @@ Only text that is written in the template is read as template text. The template
 
 Placeholders, blocks and section markers in them appear in the output as they are. Do not keep template text in `context`; put it in a file or in the root template.
 
-The text of a Jinja2 `macro`, block `set`, `filter` or `call` is a value as well, also where you write it yourself: with `{% set p %}{% raw %}{{./notes.md}}{% endraw %}{% endset %}`, the output of `{{ p }}` is the text `{{./notes.md}}` and not the file. Write such a placeholder outside these blocks.
+The text of a Jinja2 `macro`, block `set`, `filter` or `call` is a value as well, also where you write it yourself: with `{% set p %}{% raw %}{{./notes.md}}{% endraw %}{% endset %}`, the output of `{{ p }}` is the text `{{./notes.md}}` and not the file. Write such a placeholder outside these blocks. The text of a `block` is a value where a template uses it as one, for example in `{{ super() | upper }}` or in a `block` inside a `filter`. A placeholder must begin and end in the same block of one file.
 
 **A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, so allow only the values that you expect. A link inside an allowed folder is followed, also to a file outside it. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
 

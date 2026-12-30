@@ -21,17 +21,17 @@ const JS_KEYWORDS = new Set([
 	"__namespace",
 ]);
 
-function isIdentStart(ch: number): boolean {
+export function isIdentStart(ch: number): boolean {
 	return (
 		(ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36
 	);
 }
 
-function isIdentPart(ch: number): boolean {
+export function isIdentPart(ch: number): boolean {
 	return isIdentStart(ch) || (ch >= 48 && ch <= 57);
 }
 
-function skipStringLiteral(expr: string, start: number): number {
+export function skipStringLiteral(expr: string, start: number): number {
 	const quote = expr.charCodeAt(start);
 	let i = start + 1;
 	while (i < expr.length) {
@@ -48,7 +48,7 @@ function skipStringLiteral(expr: string, start: number): number {
 	return expr.length;
 }
 
-function prevNonSpaceChar(expr: string, before: number): number {
+export function prevNonSpaceChar(expr: string, before: number): number {
 	let i = before - 1;
 	while (i >= 0 && expr.charCodeAt(i) <= 32) i--;
 	return i >= 0 ? expr.charCodeAt(i) : 0;

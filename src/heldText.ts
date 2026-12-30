@@ -100,6 +100,14 @@ function blockRefusal(tag: string): Refusal {
 	};
 }
 
+/** A placeholder that a block or a file begins and does not end. */
+export function crossingRefusal(open: string): Refusal {
+	return {
+		kind: "block",
+		message: `A placeholder has to begin and end in the same block of one file. ${shown(open)}`,
+	};
+}
+
 export type TemplatePiece =
 	| { kind: "text"; value: string }
 	| { kind: "live"; value: string };

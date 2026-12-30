@@ -52,10 +52,14 @@ Use Jinja syntax for the root template in either of these ways:
 - Set `.templateSyntax("jinja2")`
 - Or set `.templateFile("prompt.jinja")` (also supports `.jinja2` and `.j2`), which auto-selects Jinja mode unless `templateSyntax` is explicitly provided
 
-Jinja templates support include preprocessing:
+Jinja templates can include other files and extend a base template:
 
 ```jinja
+{% extends "./base.jinja" %}
+{% block body %}
 {% include "./partials/header.jinja" %}
+{{ super() }}
+{% endblock %}
 ```
 
 ## Variables, conditionals, and loops
