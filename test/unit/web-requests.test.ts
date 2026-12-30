@@ -258,7 +258,12 @@ describe("a value in a web address", () => {
 		for (const [template, x] of [
 			["{{jinja:./host.j2}}", ".other.test/"],
 			["{{{{context.x}}://example.com/}}", "https"],
+			["{{https{{context.x}}example.com/}}", "://"],
+			["{{https{{context.x}}example.com/}}", "://other.test/"],
+			["{{https:{{context.x}}example.com/}}", "//other.test/"],
+			["{{https:/{{context.x}}example.com/}}", "/other.test/"],
 			["{{{{context.x}}//example.com/}}", "https:"],
+			["{{{{context.x}}:/example.com/}}", "https://other.test/"],
 			["{{{{context.x}}//example.com/}}", "https://other.test/?"],
 			["{{{{context.x}}://example.com/}}", "https://other.test/"],
 		]) {
@@ -274,10 +279,24 @@ describe("a value in a web address", () => {
 		["{{https://a.test/u/{{context.x}}/i}}", "n", "/u/n/i for a.test"],
 		["{{https://a.test?q={{context.x}}}}", "@b.test", "/?q=@b.test for a.test"],
 		["{{https://{{context.x}}/i}}", "b.test", "/i for b.test"],
+		["{{https://{{context.x}}}}", "b.test/i", "/i for b.test"],
+		["{{https://{{context.x}}?q=1}}", "b.test", "/?q=1 for b.test"],
+		[
+			"{{{{context.x}}/{{context.x}}}}",
+			"https://b.test",
+			"/https://b.test for b.test",
+		],
 		["{{{{context.x}}/i}}", "https://b.test", "/i for b.test"],
+		["{{{{context.x}}/{{context.y}}/i}}", "https://b.test", "/n/i for b.test"],
+		[
+			"{{{{context.x}}//{{context.y}}/i}}",
+			"https://b.test",
+			"//n/i for b.test",
+		],
 		["{{{{context.x}}}}", "https://b.test/i", "/i for b.test"],
 	])("can be after the host or all of it: %s", async (template, x, page) => {
-		expect((await run(template, { context: { x } })).content).toBe("page");
+		const context = { x, y: "n" };
+		expect((await run(template, { context })).content).toBe("page");
 		expect(sent).toEqual([`GET https://${PUBLIC}${page}`]);
 	});
 });
