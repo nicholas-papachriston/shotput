@@ -282,6 +282,8 @@ await shotput().template("{{context.rows}}").context({ rows: JSON.stringify(rows
 
 With `outputMode` "sectioned" or "messages", the sections are still read after such a change when no inserted text has a section marker in it and the change leaves all section markers as they were. In other cases the run fails with an error that names the hook or compressor. Change the values before the run then, or change the sections in a `preOutput` hook.
 
+When no inserted text has a brace, all of the changed text counts as template text. A section marker or placeholder that a hook writes there is read, so do not build one from a value.
+
 ## Shell Execution Security
 
 Shell execution is disabled by default. With `.allowShell(true)`, only shell placeholders written in the template run.
