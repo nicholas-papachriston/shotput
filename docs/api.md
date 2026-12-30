@@ -23,13 +23,13 @@ Each setter returns a new instance:
 | `.debug(v)` | `boolean` | `false` | Enable debug output |
 | `.debugFile(v)` | `string` | `"./templates/template_debug.txt"` | Debug output file path |
 | `.maxPromptLength(v)` | `number` | `100000` | Maximum output length in characters (or tokens when `tokenizer` is set) |
-| `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed base paths for file access |
+| `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed folders for file access, by whole names |
 | `.allowHttp(v)` | `boolean` | `true` | Allow HTTP/HTTPS requests |
-| `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP domains (empty = all allowed) |
+| `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP hosts (empty = all public hosts); see [Domain Whitelisting](./security.md#domain-whitelisting) |
 | `.httpTimeout(v)` | `number` | `30000` | HTTP request timeout in milliseconds |
 | `.httpStreamThresholdBytes(v)` | `number` | `1048576` | Byte threshold above which HTTP responses stream |
 | `.allowFunctions(v)` | `boolean` | `false` | Allow custom function execution |
-| `.allowedFunctionPaths(v)` | `string[]` | `[]` | Allowed paths for function execution |
+| `.allowedFunctionPaths(v)` | `string[]` | `[]` | Allowed files and folders for function execution, by whole names |
 | `.skillsDir(v)` | `string` | `"./skills"` | Local skills directory |
 | `.allowRemoteSkills(v)` | `boolean` | `false` | Allow loading skills from GitHub |
 | `.allowedSkillSources(v)` | `string[]` | `["anthropics/skills"]` | Allowed remote skill sources |
@@ -139,7 +139,9 @@ Use a format prefix to parse and expand the file as structured content in the te
 
 Use Jinja syntax for the main template by setting `templateSyntax("jinja2")` or by using a template file with extension `.jinja`, `.jinja2`, or `.j2`.
 
-Supported tags include `if/elif/else`, `for/else`, `set`, `with`, `macro`, `raw`, and `include`.
+Supported tags include `if/elif/else`, `for/else`, `for ... if`, `break`, `continue`, `set` (also as a block), `with`, `macro`, `call`, `filter`, `raw`, and `include`. A `-` inside a delimiter removes the white space on that side.
+
+Names follow Jinja2: `if` has no scope of its own, `for` and `with` have one, and `namespace(...)` holds values that a loop changes. A name comes from the context. JavaScript globals such as `Math` or `JSON`, arrow functions and template strings are not part of the expression syntax: compute such a value in your own code and pass it in the context.
 
 ### Programmatic helpers
 

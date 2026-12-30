@@ -61,7 +61,7 @@ export const handleS3 = async (
 			log.warn(`S3 prefix listing not yet implemented for ${path}`);
 			const errorMsg = `[Error reading ${path}: S3 prefix listing not yet supported]`;
 			return {
-				operationResults: result.replace(match, errorMsg),
+				operationResults: result.replace(match, () => errorMsg),
 				combinedRemainingCount: remainingLength,
 			};
 		}
@@ -92,13 +92,13 @@ export const handleS3 = async (
 		}
 
 		return {
-			operationResults: result.replace(match, processed.content),
+			operationResults: result.replace(match, () => processed.content),
 			combinedRemainingCount: processed.remainingLength,
 			replacement: processed.content,
 		};
 	} catch (error) {
 		log.error(`Failed to process S3 path ${path}: ${error}`);
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			path,
 		});
 	}

@@ -1,10 +1,12 @@
 import type { ShotputConfig } from "./config";
 import { getLogger } from "./logger";
 import type { TemplateTask } from "./parallelPlan";
+import { validatePath } from "./security";
 import type { Semaphore } from "./semaphore";
 import { getMatchingPlugin } from "./sources/plugins";
 import type { ProcessingProgress } from "./types";
 import { TemplateType } from "./types";
+import { safeFetch } from "./webRequest";
 
 /** When tokenizer is set, planning uses token estimates; convert bytes to tokens with this. */
 const CHARS_PER_TOKEN = 4;
@@ -21,19 +23,19 @@ export async function estimateContentLength(
 	try {
 		switch (task.type) {
 			case TemplateType.File: {
-				const file = Bun.file(task.path);
+				const file = Bun.file(validatePath(config, task.path));
 				return file.size;
 			}
 
 			case TemplateType.Format: {
 				const colon = task.path.indexOf(":");
 				const filePath = colon >= 0 ? task.path.slice(colon + 1) : task.path;
-				const file = Bun.file(filePath);
+				const file = Bun.file(validatePath(config, filePath));
 				return file.size;
 			}
 
 			case TemplateType.Http: {
-				const response = await fetch(task.path, {
+				const response = await safeFetch(config, task.path, {
 					method: "HEAD",
 					signal: AbortSignal.timeout(config.httpTimeout),
 				});

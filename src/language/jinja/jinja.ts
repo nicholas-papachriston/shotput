@@ -1,19 +1,38 @@
-import { dirname, join } from "node:path";
-import type { ShotputConfig } from "../../config";
+import { dirname } from "node:path";
+import { type ShotputConfig, createConfig } from "../../config";
+import {
+	type Refusal,
+	hasRun,
+	holdValue,
+	inCaughtTextRefusal,
+	liveReference,
+	refuseFirst,
+	scanTemplate,
+} from "../../heldText";
 import { getLogger } from "../../logger";
+import { hasNestedPlaceholder, scanPlaceholders } from "../../placeholders";
 import { validateRealPath } from "../../security";
 import {
+	type HeldOutput,
 	type JinjaAstNode,
 	type JinjaMacroParam,
+	JinjaTemplateError,
 	compileJinjaAstToAot,
 } from "./codegen";
-import {
-	hasAsyncCompositionTags,
-	resolveTemplateComposition,
-} from "./composition";
 import { createNamespace, isBlockedProp, makeLoopContext } from "./scope";
 
-export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
+export interface CompiledJinjaRenderer {
+	(ctx: Record<string, unknown>, held?: HeldOutput): string;
+	/** Why this template must not run */
+	refusals?: Refusal[];
+	/** The template has nested placeholders, see `holdValue` */
+	whole?: boolean;
+}
+
+const asWritten: HeldOutput = {
+	live: (placeholder) => placeholder,
+	value: (text) => text,
+};
 
 const COMPILED_CACHE_CAP = 256;
 const compiledTemplateCache = new Map<string, CompiledTemplate>();
@@ -110,8 +129,10 @@ function getByPath(scope: ExprScope, path: string): unknown {
 	}
 	let current: unknown = scope;
 	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		if (key === undefined || isBlockedProp(key)) return undefined;
 		if (current == null || typeof current !== "object") return undefined;
-		current = (current as Record<string, unknown>)[keys[i]];
+		current = (current as Record<string, unknown>)[key];
 	}
 	return current;
 }
@@ -317,9 +338,6 @@ function compileSimpleExpr(expr: string): CompiledExpr | null {
 }
 
 const KEYWORD_MAP: Record<string, string> = {
-	and: "&&",
-	or: "||",
-	not: "!",
 	none: "null",
 	None: "null",
 	True: "true",
@@ -353,6 +371,20 @@ function skipQuotedSpan(expr: string, start: number): number {
 	return expr.length;
 }
 
+/** The names in a template string would not be read from the context. */
+function refuseTemplateString(expr: string): void {
+	let i = 0;
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (ch === 96) {
+			throw new JinjaTemplateError(
+				`A template string is not supported in a Jinja2 expression. Join the texts with "+". Expression: ${expr}`,
+			);
+		}
+		i = openingQuote(ch) === null ? i + 1 : skipQuotedSpan(expr, i);
+	}
+}
+
 function isPropertyOrObjectKey(
 	expr: string,
 	start: number,
@@ -373,6 +405,7 @@ function isPropertyOrObjectKey(
 }
 
 function toJsExpr(expr: string): string {
+	refuseTemplateString(expr);
 	let out = "";
 	let i = 0;
 	let lastEmit = 0;
@@ -463,84 +496,106 @@ function applyTest(name: string, value: unknown, args: unknown[]): boolean {
 	return false;
 }
 
-function splitTopLevelKeyword(input: string, keyword: string): string[] {
-	if (!input.includes(keyword)) return [input];
+/** Split at a word of Jinja2 that stands outside quotes and brackets. */
+function splitAtWord(input: string, word: string): string[] {
+	if (!input.includes(word)) return [input];
 	const out: string[] = [];
-	let depthParen = 0;
-	let depthBracket = 0;
-	let depthBrace = 0;
-	let quote: "'" | '"' | null = null;
-	let start = 0;
-	const kLen = keyword.length;
-	for (let i = 0; i < input.length; i++) {
-		const c = input[i];
-		if (quote !== null) {
-			if (c === quote && input[i - 1] !== "\\") quote = null;
+	const depth: NestDepth = { paren: 0, bracket: 0, brace: 0 };
+	let last = 0;
+	let i = 0;
+	while (i < input.length) {
+		const ch = input.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(input, i);
 			continue;
 		}
-		if (c === "'" || c === '"') {
-			quote = c;
+		if (!isWordPart(ch)) {
+			updateNestDepth(ch, depth);
+			i++;
 			continue;
 		}
-		if (c === "(") depthParen++;
-		else if (c === ")") depthParen--;
-		else if (c === "[") depthBracket++;
-		else if (c === "]") depthBracket--;
-		else if (c === "{") depthBrace++;
-		else if (c === "}") depthBrace--;
+		const start = i;
+		while (i < input.length && isWordPart(input.charCodeAt(i))) i++;
 		if (
-			depthParen === 0 &&
-			depthBracket === 0 &&
-			depthBrace === 0 &&
-			input.startsWith(keyword, i)
+			input.slice(start, i) === word &&
+			depth.paren === 0 &&
+			depth.bracket === 0 &&
+			depth.brace === 0 &&
+			!isPropertyOrObjectKey(input, start, i)
 		) {
-			out.push(input.slice(start, i).trim());
-			start = i + kLen;
-			i += kLen - 1;
+			out.push(input.slice(last, start).trim());
+			last = i;
 		}
 	}
-	out.push(input.slice(start).trim());
+	out.push(input.slice(last).trim());
 	return out;
 }
 
+type Logic =
+	| { word: "or" | "and"; parts: string[] }
+	| { word: "not"; inner: string };
+
+/**
+ * The outermost logic word: `or` binds weaker than `and`, `and` weaker than
+ * `not`, and `not` weaker than a comparison, a test or a filter.
+ */
+function parseLogic(expr: string): Logic | null {
+	for (const word of ["or", "and"] as const) {
+		const parts = splitAtWord(expr, word);
+		if (parts.length > 1 && !parts.includes("")) return { word, parts };
+	}
+	const [before, ...rest] = splitAtWord(expr, "not");
+	if (before !== "" || rest.length === 0) return null;
+	const inner = expr.slice(expr.indexOf("not") + 3).trim();
+	return inner === "" ? null : { word: "not", inner };
+}
+
 function compileLogicalExpr(expr: string): CompiledExpr | null {
-	const orParts = splitTopLevelKeyword(expr, " or ");
-	if (orParts.length > 1) {
-		const fns = orParts.map((p) => compileExpr(p));
-		return (scope) => {
-			for (const fn of fns) {
-				const v = fn(scope);
-				if (isTruthy(v)) return v;
-			}
-			return false;
-		};
-	}
-	const andParts = splitTopLevelKeyword(expr, " and ");
-	if (andParts.length > 1) {
-		const fns = andParts.map((p) => compileExpr(p));
-		return (scope) => {
-			let last: unknown = true;
-			for (const fn of fns) {
-				last = fn(scope);
-				if (!isTruthy(last)) return last;
-			}
-			return last;
-		};
-	}
-	if (expr.startsWith("not ")) {
-		const inner = compileExpr(expr.slice(4));
+	const logic = parseLogic(expr);
+	if (logic === null) return null;
+	if (logic.word === "not") {
+		const inner = compileExpr(logic.inner);
 		return (scope) => !isTruthy(inner(scope));
 	}
-	return null;
+	const fns = logic.parts.map((part) => compileExpr(part));
+	const stopsAt = logic.word === "or";
+	return (scope) => {
+		let last: unknown;
+		for (const fn of fns) {
+			last = fn(scope);
+			if (isTruthy(last) === stopsAt) return last;
+		}
+		return last;
+	};
+}
+
+/** What the code of `aotExpr` calls. */
+const EXPR_HELPERS = {
+	__isTruthy: isTruthy,
+	__applyFilter: applyFilter,
+	__applyTest: applyTest,
+	__namespace: createNamespace,
+};
+
+/** A name that is not in the context is undefined and not an error. */
+function withMissingNames(scope: ExprScope): ExprScope {
+	return new Proxy(scope, {
+		has: (target, name) =>
+			name in target ||
+			!(name in globalThis || name in EXPR_HELPERS || name === "__last"),
+	});
 }
 
 function compileJsExpr(expr: string): CompiledExpr {
-	const jsExpr = toJsExpr(expr);
-	let fn: ((scopeObj: ExprScope) => unknown) | undefined;
+	const jsExpr = aotExpr(expr);
+	let fn: (scope: ExprScope, ...helpers: unknown[]) => unknown;
 	try {
-		fn = new Function("scope", `with (scope) { return (${jsExpr}); }`) as (
-			scopeObj: ExprScope,
-		) => unknown;
+		fn = new Function(
+			"scope",
+			...Object.keys(EXPR_HELPERS),
+			"__last",
+			`with (scope) { return (${jsExpr}); }`,
+		) as typeof fn;
 	} catch (error) {
 		log.warn(
 			`Failed to compile Jinja expression "${expr}": ${error instanceof Error ? error.message : String(error)}`,
@@ -549,7 +604,7 @@ function compileJsExpr(expr: string): CompiledExpr {
 	}
 	return (scope) => {
 		try {
-			return fn(scope);
+			return fn(withMissingNames(scope), ...Object.values(EXPR_HELPERS));
 		} catch (error) {
 			log.warn(
 				`Failed to evaluate Jinja expression "${expr}": ${error instanceof Error ? error.message : String(error)}`,
@@ -563,14 +618,29 @@ function compileExpr(expr: string): CompiledExpr {
 	const trimmed = expr.trim();
 	if (trimmed.length === 0) return () => "";
 
+	const named = parseNamespaceCall(trimmed);
+	if (named !== null) {
+		const values = named.map(({ key, expr: value }) => ({
+			key,
+			valueOf: compileExpr(value),
+		}));
+		return (scope) =>
+			createNamespace(
+				Object.fromEntries(
+					values.map(({ key, valueOf }) => [key, valueOf(scope)]),
+				),
+			);
+	}
+
+	const logical = compileLogicalExpr(trimmed);
+	if (logical !== null) return logical;
+
 	const hasPipe = trimmed.includes("|");
 	const hasIs = trimmed.includes(" is ");
 
 	if (!hasPipe && !hasIs) {
 		const simple = compileSimpleExpr(trimmed);
 		if (simple !== null) return simple;
-		const logical = compileLogicalExpr(trimmed);
-		if (logical !== null) return logical;
 		return compileJsExpr(trimmed);
 	}
 
@@ -595,7 +665,7 @@ function compileExpr(expr: string): CompiledExpr {
 	}
 
 	if (hasPipe) {
-		const pipeParts = splitTopLevel(trimmed, "|");
+		const pipeParts = splitFilters(trimmed);
 		if (pipeParts.length > 1) {
 			const baseExpr = compileExpr(pipeParts[0] ?? "");
 			const filters = pipeParts.slice(1).map((part) => {
@@ -619,9 +689,6 @@ function compileExpr(expr: string): CompiledExpr {
 	const simple = compileSimpleExpr(trimmed);
 	if (simple !== null) return simple;
 
-	const logical = compileLogicalExpr(trimmed);
-	if (logical !== null) return logical;
-
 	return compileJsExpr(trimmed);
 }
 
@@ -640,6 +707,7 @@ function parseAssignments(expr: string): Array<{ name: string; expr: string }> {
 
 type TemplateToken =
 	| { type: "text"; value: string }
+	| { type: "live"; value: string }
 	| { type: "output"; expr: string }
 	| { type: "statement"; tag: string; payload: string };
 
@@ -857,11 +925,69 @@ function parseCallHeader(payload: string): {
 	return { callerParams: [], calleeExpr: trimmed };
 }
 
+/** Raw blocks and comments leave neighbouring text tokens: make each run one. */
+function joinTextTokens(tokens: TemplateToken[]): TemplateToken[] {
+	const out: TemplateToken[] = [];
+	let texts: string[] = [];
+	const flush = (): void => {
+		if (texts.length > 0) out.push({ type: "text", value: texts.join("") });
+		texts = [];
+	};
+	for (const token of tokens) {
+		if (token.type === "text") {
+			texts.push(token.value);
+			continue;
+		}
+		flush();
+		out.push(token);
+	}
+	flush();
+	return out;
+}
+
+/**
+ * Split the text tokens at the shell and sqlite placeholders of the template.
+ * Only text counts: what an expression or a tag puts between two texts is not
+ * part of the template, so such a placeholder cannot reach across it.
+ */
+function separateLiveTokens(lexed: TemplateToken[]): {
+	tokens: TemplateToken[];
+	refusals: Refusal[];
+	whole: boolean;
+} {
+	const tokens = joinTextTokens(lexed);
+	const out: TemplateToken[] = [];
+	const refusals: Refusal[] = [];
+	let whole = false;
+	for (const [i, token] of tokens.entries()) {
+		if (token.type !== "text") {
+			out.push(token);
+			continue;
+		}
+		const follower = i + 1 < tokens.length ? "value" : undefined;
+		const scan = scanTemplate(token.value, follower);
+		refusals.push(...scan.refusals);
+		whole ||=
+			scanPlaceholders(token.value).openStart !== -1 ||
+			hasNestedPlaceholder(token.value);
+		for (const { kind, value } of scan.pieces) {
+			out.push({ type: kind, value });
+		}
+	}
+	return { tokens: out, refusals, whole };
+}
+
 class Parser {
 	private readonly tokens: TemplateToken[];
 	private index = 0;
 	private lastStopTag: string | undefined;
 	private lastStopPayload: string | undefined;
+	/** `break` and `continue` have a loop to act on. */
+	private inLoop = false;
+	/** The blocks around the current token that catch their text. */
+	private readonly catching: string[] = [];
+	/** For the shell and sqlite placeholders inside those blocks */
+	readonly refusals: Refusal[] = [];
 
 	constructor(tokens: TemplateToken[]) {
 		this.tokens = tokens;
@@ -892,11 +1018,14 @@ class Parser {
 			case "call":
 				return this.parseCall(token.payload);
 			case "break":
-				this.index++;
-				return { kind: "break" };
 			case "continue":
+				if (!this.inLoop) {
+					throw new JinjaTemplateError(
+						`"{% ${token.tag} %}" stands outside of a loop. A macro or call block inside a loop does not count as part of it.`,
+					);
+				}
 				this.index++;
-				return { kind: "continue" };
+				return { kind: token.tag };
 			default:
 				this.index++;
 				return undefined;
@@ -910,8 +1039,12 @@ class Parser {
 		while (this.index < this.tokens.length) {
 			const token = this.tokens[this.index];
 			if (token === undefined) break;
-			if (token.type === "text") {
-				nodes.push({ kind: "text", value: token.value });
+			if (token.type === "text" || token.type === "live") {
+				const block = this.catching.at(-1);
+				if (token.type === "live" && block !== undefined) {
+					this.refusals.push(inCaughtTextRefusal(token.value, block));
+				}
+				nodes.push({ kind: token.type, value: token.value });
 				this.index++;
 				continue;
 			}
@@ -932,6 +1065,22 @@ class Parser {
 				nodes.push(stmtNode);
 			}
 		}
+		return nodes;
+	}
+
+	private parseInLoop(inLoop: boolean, parse: () => Node[]): Node[] {
+		const outer = this.inLoop;
+		this.inLoop = inLoop;
+		const nodes = parse();
+		this.inLoop = outer;
+		return nodes;
+	}
+
+	/** Parse a body whose text becomes a string for an expression or filter. */
+	private parseCaught(stopMask: number, block: string): Node[] {
+		this.catching.push(block);
+		const nodes = this.parseNodes(stopMask);
+		this.catching.pop();
 		return nodes;
 	}
 
@@ -963,11 +1112,13 @@ class Parser {
 			.map((v) => v.trim())
 			.filter(Boolean);
 		const rawIterable = (match[2] ?? "").trim();
-		const ifSplit = splitTopLevelKeyword(rawIterable, "if");
+		const ifSplit = splitAtWord(rawIterable, "if");
 		const iterableExpr = (ifSplit[0] ?? "").trim();
 		const filterExpr =
 			ifSplit.length > 1 ? ifSplit.slice(1).join(" if ").trim() : undefined;
-		const body = this.parseNodes(STOP_ELSE | STOP_ENDFOR);
+		const body = this.parseInLoop(true, () =>
+			this.parseNodes(STOP_ELSE | STOP_ENDFOR),
+		);
 		let elseBody: Node[] = [];
 		if (this.lastStopTag === "else") {
 			elseBody = this.parseNodes(STOP_ENDFOR);
@@ -1007,7 +1158,7 @@ class Parser {
 			pipeParts.length > 1
 				? parseFilterChain(pipeParts.slice(1).join("|"))
 				: [];
-		const body = this.parseNodes(STOP_ENDSET);
+		const body = this.parseCaught(STOP_ENDSET, `the block set "${name}"`);
 		return { kind: "setBlock", name, filters, body };
 	}
 
@@ -1024,7 +1175,9 @@ class Parser {
 	private parseMacro(payload: string): Node {
 		this.index++;
 		const sig = parseMacroSignature(payload);
-		const body = this.parseNodes(STOP_ENDMACRO);
+		const body = this.parseInLoop(false, () =>
+			this.parseCaught(STOP_ENDMACRO, `the macro "${sig.name}"`),
+		);
 		return {
 			kind: "macro",
 			name: sig.name,
@@ -1035,7 +1188,7 @@ class Parser {
 
 	private parseFilter(payload: string): Node {
 		this.index++;
-		const body = this.parseNodes(STOP_ENDFILTER);
+		const body = this.parseCaught(STOP_ENDFILTER, "a filter block");
 		return {
 			kind: "filter",
 			filters: parseFilterChain(payload),
@@ -1046,7 +1199,9 @@ class Parser {
 	private parseCall(payload: string): Node {
 		this.index++;
 		const { callerParams, calleeExpr } = parseCallHeader(payload);
-		const body = this.parseNodes(STOP_ENDCALL);
+		const body = this.parseInLoop(false, () =>
+			this.parseCaught(STOP_ENDCALL, "a call block"),
+		);
 		return {
 			kind: "call",
 			calleeExpr,
@@ -1116,9 +1271,13 @@ function parseMacroSignature(payload: string): {
 	return { name, params };
 }
 
+type Caller = (...args: unknown[]) => string;
+
 interface RenderControl {
 	signal: "none" | "break" | "continue";
-	caller?: (...args: unknown[]) => string;
+	/** One for the whole template: a macro can be called from any block. */
+	call: { caller?: Caller };
+	held: HeldOutput;
 }
 
 function bindLoopTargets(
@@ -1174,7 +1333,11 @@ function renderForNode(
 		const child = Object.create(scope) as ExprScope;
 		bindLoopTargets(child, node.targets, iterable[idx]);
 		child["loop"] = makeLoopContext(iterable, idx, 1);
-		const loopCtrl: RenderControl = { signal: "none", caller: ctrl.caller };
+		const loopCtrl: RenderControl = {
+			signal: "none",
+			call: ctrl.call,
+			held: ctrl.held,
+		};
 		out += renderNodes(node.body, child, getExpr, loopCtrl);
 		if (loopCtrl.signal === "break") break;
 	}
@@ -1187,23 +1350,57 @@ function renderCallNode(
 	getExpr: (expr: string) => CompiledExpr,
 	ctrl: RenderControl,
 ): string {
-	const prevCaller = ctrl.caller;
-	ctrl.caller = (...args: unknown[]) => {
+	const { call } = ctrl;
+	const prevCaller = call.caller;
+	call.caller = (...args: unknown[]) => {
 		const child = Object.create(scope) as ExprScope;
 		for (const [idx, paramName] of node.callerParams.entries()) {
 			child[paramName] = args[idx];
 		}
 		return renderNodes(node.body, child, getExpr, {
 			signal: "none",
-			caller: prevCaller,
+			call,
+			held: asWritten,
 		});
 	};
 	try {
 		const val = getExpr(node.calleeExpr)(scope);
-		return val == null ? "" : String(val);
+		return val == null ? "" : ctrl.held.value(String(val));
 	} finally {
-		ctrl.caller = prevCaller;
+		call.caller = prevCaller;
 	}
+}
+
+/**
+ * The filtered text of a block that catches it. Undefined when `break` or
+ * `continue` left the block; `ctrl` then has the signal.
+ */
+function renderCaught(
+	node: Extract<Node, { kind: "setBlock" | "filter" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): unknown {
+	const inner: RenderControl = {
+		signal: "none",
+		call: ctrl.call,
+		held: asWritten,
+	};
+	const text = renderNodes(node.body, Object.create(scope), getExpr, inner);
+	ctrl.signal = inner.signal;
+	if (inner.signal !== "none") return undefined;
+	return applyNodeFilters(text, node.filters, scope, getExpr);
+}
+
+function setAttribute(
+	node: Extract<Node, { kind: "setAttr" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+): void {
+	if (isBlockedProp(node.prop)) return;
+	const target = getExpr(node.target)(scope);
+	if (target == null || typeof target !== "object") return;
+	(target as Record<string, unknown>)[node.prop] = getExpr(node.expr)(scope);
 }
 
 function renderIfNode(
@@ -1220,6 +1417,39 @@ function renderIfNode(
 	return renderNodes(node.elseBody, scope, getExpr, ctrl);
 }
 
+function macroFunction(
+	node: Extract<Node, { kind: "macro" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): Caller {
+	return (...args: unknown[]) => {
+		const child = Object.create(scope) as ExprScope;
+		const { call } = ctrl;
+		const { caller } = call;
+		child["caller"] = caller;
+		// A macro that this one calls must not get its caller.
+		call.caller = undefined;
+		try {
+			for (const [idx, param] of node.params.entries()) {
+				child[param.name] =
+					args[idx] !== undefined
+						? args[idx]
+						: param.defaultExpr !== undefined
+							? getExpr(param.defaultExpr)(child)
+							: undefined;
+			}
+			return renderNodes(node.body, child, getExpr, {
+				signal: "none",
+				call,
+				held: asWritten,
+			});
+		} finally {
+			call.caller = caller;
+		}
+	};
+}
+
 function renderSingleNode(
 	node: Node,
 	scope: ExprScope,
@@ -1229,44 +1459,26 @@ function renderSingleNode(
 	switch (node.kind) {
 		case "text":
 			return node.value;
+		case "live":
+			return ctrl.held.live(node.value);
 		case "output": {
 			const val = getExpr(node.expr)(scope);
-			return val == null ? "" : String(val);
+			return val == null ? "" : ctrl.held.value(String(val));
 		}
 		case "set":
 			scope[node.name] = getExpr(node.expr)(scope);
 			return "";
-		case "setAttr": {
-			if (!isBlockedProp(node.prop)) {
-				const target = getExpr(node.target)(scope);
-				if (target != null && typeof target === "object") {
-					(target as Record<string, unknown>)[node.prop] = getExpr(node.expr)(
-						scope,
-					);
-				}
-			}
+		case "setAttr":
+			setAttribute(node, scope, getExpr);
 			return "";
-		}
 		case "setBlock": {
-			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
-				signal: "none",
-				caller: ctrl.caller,
-			});
-			scope[node.name] = applyNodeFilters(
-				rendered,
-				node.filters,
-				scope,
-				getExpr,
-			);
+			const val = renderCaught(node, scope, getExpr, ctrl);
+			if (ctrl.signal === "none") scope[node.name] = val;
 			return "";
 		}
 		case "filter": {
-			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
-				signal: "none",
-				caller: ctrl.caller,
-			});
-			const val = applyNodeFilters(rendered, node.filters, scope, getExpr);
-			return val == null ? "" : String(val);
+			const val = renderCaught(node, scope, getExpr, ctrl);
+			return val == null ? "" : ctrl.held.value(String(val));
 		}
 		case "with": {
 			const child = Object.create(scope) as ExprScope;
@@ -1276,22 +1488,7 @@ function renderSingleNode(
 			return renderNodes(node.body, child, getExpr, ctrl);
 		}
 		case "macro":
-			scope[node.name] = (...args: unknown[]) => {
-				const child = Object.create(scope) as ExprScope;
-				child["caller"] = ctrl.caller;
-				for (const [idx, param] of node.params.entries()) {
-					child[param.name] =
-						args[idx] !== undefined
-							? args[idx]
-							: param.defaultExpr !== undefined
-								? getExpr(param.defaultExpr)(child)
-								: undefined;
-				}
-				return renderNodes(node.body, child, getExpr, {
-					signal: "none",
-					caller: ctrl.caller,
-				});
-			};
+			scope[node.name] = macroFunction(node, scope, getExpr, ctrl);
 			return "";
 		case "call":
 			return renderCallNode(node, scope, getExpr, ctrl);
@@ -1312,7 +1509,7 @@ function renderNodes(
 	nodes: Node[],
 	scope: ExprScope,
 	getExpr: (expr: string) => CompiledExpr,
-	ctrl: RenderControl = { signal: "none" },
+	ctrl: RenderControl,
 ): string {
 	let out = "";
 	for (const node of nodes) {
@@ -1326,32 +1523,148 @@ const AOT_EXPR_MATCH_REGEX =
 	/^(.*?)\s+is\s+(not\s+)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\((.*)\))?$/;
 const NAMESPACE_CALL_RE = /^namespace\s*\(([\s\S]*)\)$/;
 
-function rewriteNamespaceExpr(trimmed: string): string | null {
+/** The named values of `namespace(...)`, or null for another expression. */
+function parseNamespaceCall(
+	trimmed: string,
+): Array<{ key: string; expr: string }> | null {
 	const nsMatch = trimmed.match(NAMESPACE_CALL_RE);
 	if (nsMatch === null) return null;
 	const inner = (nsMatch[1] ?? "").trim();
-	if (inner.length === 0) return "__namespace()";
-	const entries = splitTopLevel(inner, ",")
-		.map((part) => part.trim())
-		.filter(Boolean);
-	const pairs: string[] = [];
-	for (const entry of entries) {
+	if (inner.length === 0) return [];
+	const values: Array<{ key: string; expr: string }> = [];
+	for (const part of splitTopLevel(inner, ",")) {
+		const entry = part.trim();
+		if (entry.length === 0) continue;
 		const eq = findTopLevelEquals(entry);
 		if (eq === -1) return null;
-		const key = entry.slice(0, eq).trim();
-		const val = aotExpr(entry.slice(eq + 1).trim());
-		pairs.push(`${JSON.stringify(key)}:${val}`);
+		values.push({
+			key: entry.slice(0, eq).trim(),
+			expr: entry.slice(eq + 1).trim(),
+		});
 	}
+	return values;
+}
+
+function rewriteNamespaceExpr(trimmed: string): string | null {
+	const values = parseNamespaceCall(trimmed);
+	if (values === null) return null;
+	const pairs = values.map(
+		({ key, expr }) => `${JSON.stringify(key)}:${aotExpr(expr)}`,
+	);
 	return `__namespace({${pairs.join(",")}})`;
 }
 
-function aotExpr(expr: string): string {
-	const trimmed = expr.trim();
+/** The parts of a filter chain. `||` leaves an empty part and is not one. */
+function splitFilters(expr: string): string[] {
+	const parts = splitTopLevel(expr, "|");
+	return parts.includes("") ? [expr] : parts;
+}
 
+/**
+ * The code for logic words. They decide as `if` does, so an empty list is
+ * false, and `or` and `and` give one of their values.
+ */
+function aotLogic(logic: Logic): string {
+	if (logic.word === "not") return `!__isTruthy(${aotExpr(logic.inner)})`;
+	return logic.parts
+		.map((part) => aotExpr(part))
+		.reduce((left, right) =>
+			logic.word === "or"
+				? `(__isTruthy(__last=(${left}))?__last:(${right}))`
+				: `(__isTruthy(__last=(${left}))?(${right}):__last)`,
+		);
+}
+
+/** The end of a bracket group, or the end of the text if it stays open. */
+function groupEnd(expr: string, open: number): number {
+	const depth: NestDepth = { paren: 0, bracket: 0, brace: 0 };
+	let i = open;
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+			continue;
+		}
+		updateNestDepth(ch, depth);
+		if (depth.paren + depth.bracket + depth.brace === 0) return i;
+		i++;
+	}
+	return expr.length;
+}
+
+/** `,`, `:` or the `?` of a condition; not `?.` or `??`. */
+function isSeparator(expr: string, i: number): boolean {
+	const ch = expr.charCodeAt(i);
+	if (ch === 44 || ch === 58) return true;
+	if (ch !== 63) return false;
+	const next = expr.charCodeAt(i + 1);
+	return next !== 46 && next !== 63 && expr.charCodeAt(i - 1) !== 63;
+}
+
+function isOpenBracket(ch: number): boolean {
+	return ch === 40 || ch === 91 || ch === 123;
+}
+
+/** Translate each part between separators on its own. */
+function aotExpr(expr: string): string {
+	const out: string[] = [];
+	let last = 0;
+	let i = 0;
+	const add = (end: number): void => {
+		const part = expr.slice(last, end);
+		out.push(part.trim() === "" ? part : aotExpr(part));
+	};
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+		} else if (isOpenBracket(ch)) {
+			i = groupEnd(expr, i) + 1;
+		} else {
+			if (isSeparator(expr, i)) {
+				add(i);
+				out.push(expr.charAt(i));
+				last = i + 1;
+			}
+			i++;
+		}
+	}
+	if (last === 0) return aotSingle(expr.trim());
+	add(expr.length);
+	return out.join("");
+}
+
+/** Translate what stands in the brackets of an expression. */
+function aotGroups(expr: string): string {
+	let out = "";
+	let last = 0;
+	let i = 0;
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+		} else if (isOpenBracket(ch)) {
+			const end = groupEnd(expr, i);
+			out += toJsExpr(expr.slice(last, i + 1));
+			out += aotExpr(expr.slice(i + 1, end));
+			last = end;
+			i = end + 1;
+		} else {
+			i++;
+		}
+	}
+	return out + toJsExpr(expr.slice(last));
+}
+
+/** An expression without a separator outside of its brackets. */
+function aotSingle(trimmed: string): string {
 	if (trimmed.startsWith("namespace")) {
 		const rewritten = rewriteNamespaceExpr(trimmed);
 		if (rewritten !== null) return rewritten;
 	}
+
+	const logic = parseLogic(trimmed);
+	if (logic !== null) return aotLogic(logic);
 
 	if (trimmed.includes(" is ")) {
 		const isMatch = trimmed.match(AOT_EXPR_MATCH_REGEX);
@@ -1368,7 +1681,7 @@ function aotExpr(expr: string): string {
 	}
 
 	if (trimmed.includes("|")) {
-		const pipeParts = splitTopLevel(trimmed, "|");
+		const pipeParts = splitFilters(trimmed);
 		if (pipeParts.length > 1) {
 			let code = aotExpr(pipeParts[0] ?? "");
 			for (let fi = 1; fi < pipeParts.length; fi++) {
@@ -1380,7 +1693,7 @@ function aotExpr(expr: string): string {
 		}
 	}
 
-	return toJsExpr(trimmed);
+	return aotGroups(trimmed);
 }
 
 function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
@@ -1393,17 +1706,20 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 	});
 	if (compiled === null) {
 		log.warn("Failed to build Jinja AOT renderer; falling back to interpreter");
+		return null;
 	}
-	return compiled;
+	return (ctx, held = asWritten) => compiled(ctx, held);
 }
 
-function compileTemplate(template: string): CompiledTemplate {
-	const tokens = lexTemplate(template);
-	const ast = new Parser(tokens).parse();
+function compileValid(template: string): CompiledTemplate {
+	const { tokens, refusals, whole } = separateLiveTokens(lexTemplate(template));
+	const parser = new Parser(tokens);
+	const ast = parser.parse();
+	refusals.push(...parser.refusals);
 
 	const aotRender = compileToAot(ast);
 	if (aotRender !== null) {
-		return { ast, render: aotRender };
+		return { ast, render: Object.assign(aotRender, { refusals, whole }) };
 	}
 
 	const compiledExprCache = new Map<string, CompiledExpr>();
@@ -1421,13 +1737,30 @@ function compileTemplate(template: string): CompiledTemplate {
 		globalCompiledExprCache.set(expr, compiled);
 		return compiled;
 	};
-	const render: CompiledJinjaRenderer = (ctx) => {
+	const render: CompiledJinjaRenderer = (ctx, held = asWritten) => {
 		const scope = Object.create(null) as ExprScope;
 		scope["namespace"] = createNamespace;
 		for (const [k, v] of Object.entries(ctx)) scope[k] = v;
-		return renderNodes(ast, scope, getExpr);
+		return renderNodes(ast, scope, getExpr, {
+			signal: "none",
+			call: {},
+			held,
+		});
 	};
-	return { ast, render };
+	return { ast, render: Object.assign(render, { refusals, whole }) };
+}
+
+/** An error of the author fails the run, also of a template compiled before. */
+function compileTemplate(template: string): CompiledTemplate {
+	try {
+		return compileValid(template);
+	} catch (error) {
+		if (!(error instanceof JinjaTemplateError)) throw error;
+		const render = (): string => {
+			throw error;
+		};
+		return { ast: [], render };
+	}
 }
 
 export function buildJinjaContext(
@@ -1444,30 +1777,61 @@ export function buildJinjaContext(
 	};
 }
 
+/** Stands for an include tag while the text around it is checked. */
+const INCLUDE_MARK = "\u001einclude\u001e";
+
+/**
+ * An include tag inside a shell or sqlite placeholder would insert a file into it. An
+ * included file must not leave one open either.
+ */
+function refuseIncludeInLiveText(
+	config: ShotputConfig,
+	template: string,
+	included: boolean,
+): void {
+	if (!hasRun(config)) return;
+	const marked = template.replace(INCLUDE_TAG_RE, INCLUDE_MARK);
+	const tokens = joinTextTokens(lexTemplate(marked));
+	for (const [index, token] of tokens.entries()) {
+		if (token.type !== "text") continue;
+		const parts = token.value.split(INCLUDE_MARK);
+		const endsFile = included && index === tokens.length - 1;
+		for (const part of endsFile ? parts : parts.slice(0, -1)) {
+			refuseFirst(config, scanTemplate(part, "file").refusals);
+		}
+	}
+}
+
+/** Render with the references and marks of this run. */
+export function renderJinja(
+	renderer: CompiledJinjaRenderer,
+	config: ShotputConfig,
+): string {
+	refuseFirst(config, renderer.refusals);
+	return renderer(buildJinjaContext(config), {
+		live: (placeholder) => liveReference(config, placeholder),
+		value: (text) => holdValue(config, text, renderer.whole),
+	});
+}
+
 export async function resolveTemplateIncludes(
 	template: string,
 	templateDir: string,
 	depth = 0,
 	config?: ShotputConfig,
 ): Promise<string> {
-	if (depth >= MAX_INCLUDE_DEPTH) {
-		return template;
-	}
+	const activeConfig =
+		config ?? createConfig({ allowedBasePaths: [templateDir] });
+	refuseIncludeInLiveText(activeConfig, template, depth > 0);
 
-	let result = await resolveTemplateComposition(
-		template,
-		templateDir,
-		depth,
-		config,
-	);
-	if (!result.includes("include")) {
-		return result;
+	if (depth >= MAX_INCLUDE_DEPTH || !template.includes("include")) {
+		return template;
 	}
 
 	const matches: Array<{ index: number; length: number; path: string }> = [];
 	const re = new RegExp(INCLUDE_TAG_RE.source, "g");
 	for (;;) {
-		const match = re.exec(result);
+		const match = re.exec(template);
 		if (match === null) break;
 		const includePath = match[1];
 		if (includePath === undefined || includePath.length === 0) continue;
@@ -1478,21 +1842,23 @@ export async function resolveTemplateIncludes(
 		});
 	}
 
-	if (matches.length === 0) return result;
+	if (matches.length === 0) return template;
 
+	let result = template;
 	for (let i = matches.length - 1; i >= 0; i--) {
 		const current = matches[i];
 		if (current === undefined) continue;
-		const filePath =
-			config !== undefined
-				? await validateRealPath(config, current.path, templateDir)
-				: join(templateDir, current.path);
+		const filePath = await validateRealPath(
+			activeConfig,
+			current.path,
+			templateDir,
+		);
 		const included = await Bun.file(filePath).text();
 		const resolved = await resolveTemplateIncludes(
 			included,
 			dirname(filePath),
 			depth + 1,
-			config,
+			activeConfig,
 		);
 		result =
 			result.slice(0, current.index) +
@@ -1506,11 +1872,6 @@ export async function resolveTemplateIncludes(
 export function getCompiledJinjaRenderer(
 	template: string,
 ): CompiledJinjaRenderer {
-	if (hasAsyncCompositionTags(template)) {
-		throw new Error(
-			"Synchronous Jinja2 template compilation does not support extends/import; use shotput().template(...).run() instead",
-		);
-	}
 	const cached = compiledTemplateCache.get(template);
 	if (cached !== undefined) return cached.render;
 	const compiled = compileTemplate(template);
@@ -1524,9 +1885,8 @@ export async function renderJinjaTemplate(
 	config: ShotputConfig,
 	precompiled?: CompiledJinjaRenderer,
 ): Promise<string> {
-	const ctx = buildJinjaContext(config);
 	if (precompiled !== undefined) {
-		return precompiled(ctx);
+		return renderJinja(precompiled, config);
 	}
 	const resolvedTemplate = await resolveTemplateIncludes(
 		template,
@@ -1534,5 +1894,5 @@ export async function renderJinjaTemplate(
 		0,
 		config,
 	);
-	return getCompiledJinjaRenderer(resolvedTemplate)(ctx);
+	return renderJinja(getCompiledJinjaRenderer(resolvedTemplate), config);
 }

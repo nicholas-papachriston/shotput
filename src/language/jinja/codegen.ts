@@ -7,6 +7,22 @@ import {
 	safeScopeGet,
 } from "./scope";
 
+/** A template that must not run, with the reason for its author. */
+export class JinjaTemplateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "JinjaTemplateError";
+	}
+}
+
+/** What the output holds for the parts that a run keeps apart. */
+export interface HeldOutput {
+	/** For a shell or sqlite placeholder of the template */
+	live(placeholder: string): string;
+	/** For the value of an expression */
+	value(text: string): string;
+}
+
 export interface JinjaMacroParam {
 	name: string;
 	defaultExpr?: string;
@@ -14,6 +30,7 @@ export interface JinjaMacroParam {
 
 export type JinjaAstNode =
 	| { kind: "text"; value: string }
+	| { kind: "live"; value: string }
 	| { kind: "output"; expr: string }
 	| {
 			kind: "if";
@@ -71,6 +88,12 @@ export interface CodegenHelpers {
 
 interface EmitCtx {
 	parts: string[];
+	/** The shell and sqlite placeholders; the code names them by number. */
+	live: string[];
+	/** The JS variable that takes the text. */
+	out: string;
+	/** The text goes to an expression first, not straight to the output. */
+	caught: boolean;
 	/** Map from Jinja variable name -> unique JS variable identifier in scope. */
 	locals: Map<string, string>;
 	/** Jinja variable names already hoisted/declared in the current Jinja scope. */
@@ -104,12 +127,32 @@ function emitExpr(expr: string, ctx: EmitCtx): string {
 function childCtx(ctx: EmitCtx): EmitCtx {
 	return {
 		parts: ctx.parts,
+		live: ctx.live,
+		out: ctx.out,
+		caught: ctx.caught,
 		locals: new Map(ctx.locals),
 		scopeOwned: new Set<string>(),
 		loopDepth: ctx.loopDepth,
 		varCounter: ctx.varCounter,
 		helpers: ctx.helpers,
 	};
+}
+
+/**
+ * A context for text that is caught: it gets a buffer of its own, so `break`
+ * and `continue` inside it leave the text before it alone.
+ */
+function caughtCtx(ctx: EmitCtx): EmitCtx {
+	const inner = childCtx(ctx);
+	inner.out = nextVar(inner);
+	inner.caught = true;
+	return inner;
+}
+
+/** Caught text stays as it is: the place that puts it out inserts it. */
+function emitValue(variable: string, ctx: EmitCtx): string {
+	const text = `String(${variable})`;
+	return `${ctx.out}+=${variable}==null?'':${ctx.caught ? text : `__value(${text})`};`;
 }
 
 function syncCounter(parent: EmitCtx, child: EmitCtx): void {
@@ -175,6 +218,16 @@ function filtersReferenceLoop(
 	return filters.some((f) => f.args.some((a) => a.includes("loop")));
 }
 
+function macroReferencesLoop(
+	node: Extract<JinjaAstNode, { kind: "macro" }>,
+): boolean {
+	const defaults = node.params.map(({ defaultExpr }) => defaultExpr ?? "");
+	return (
+		defaults.some((expr) => expr.includes("loop")) ||
+		nodesReferenceLoop(node.body)
+	);
+}
+
 function nodeReferencesLoop(node: JinjaAstNode): boolean {
 	switch (node.kind) {
 		case "output":
@@ -206,6 +259,8 @@ function nodeReferencesLoop(node: JinjaAstNode): boolean {
 			);
 		case "call":
 			return node.calleeExpr.includes("loop") || nodesReferenceLoop(node.body);
+		case "macro":
+			return macroReferencesLoop(node);
 		default:
 			return false;
 	}
@@ -256,18 +311,17 @@ function emitSetBlockNode(
 	node: Extract<JinjaAstNode, { kind: "setBlock" }>,
 	ctx: EmitCtx,
 ): void {
-	const savedOut = nextVar(ctx);
-	ctx.parts.push(`const ${savedOut}=__out;__out='';`);
-	const inner = childCtx(ctx);
+	const inner = caughtCtx(ctx);
+	ctx.parts.push(`let ${inner.out}='';`);
 	hoistScopeVars(node.body, inner);
 	emitNodes(node.body, inner);
 	syncCounter(ctx, inner);
 	const valVar = nextVar(ctx);
 	const filtered =
 		node.filters.length > 0
-			? emitFilterChain("__out", node.filters, ctx)
-			: "__out";
-	ctx.parts.push(`const ${valVar}=${filtered};__out=${savedOut};`);
+			? emitFilterChain(inner.out, node.filters, ctx)
+			: inner.out;
+	ctx.parts.push(`const ${valVar}=${filtered};`);
 	bindScopeVar(node.name, valVar, ctx);
 }
 
@@ -363,7 +417,7 @@ function emitMacroNode(
 	node: Extract<JinjaAstNode, { kind: "macro" }>,
 	ctx: EmitCtx,
 ): void {
-	const bodyCtx = childCtx(ctx);
+	const bodyCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
 	for (const p of node.params) {
 		const jsVar = nextLocal(bodyCtx);
@@ -387,7 +441,7 @@ function emitMacroNode(
 	}
 
 	ctx.parts.push(
-		`${macroJsVar}=function(${paramJsNames.join(",")}){let __out='';const ${callerJsVar}=__caller;`,
+		`${macroJsVar}=function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const ${callerJsVar}=__caller;__caller=undefined;try{`,
 	);
 	for (let pi = 0; pi < node.params.length; pi++) {
 		const p = node.params[pi];
@@ -401,7 +455,7 @@ function emitMacroNode(
 	hoistScopeVars(node.body, bodyCtx);
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
-	ctx.parts.push("return __out;};");
+	ctx.parts.push(`return ${bodyCtx.out};}finally{__caller=${callerJsVar};}};`);
 }
 
 function emitCallNode(
@@ -411,7 +465,7 @@ function emitCallNode(
 	const callerVar = nextVar(ctx);
 	const prevCallerVar = nextVar(ctx);
 	const resVar = nextVar(ctx);
-	const callerCtx = childCtx(ctx);
+	const callerCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
 	for (const pName of node.callerParams) {
 		const jsVar = nextLocal(callerCtx);
@@ -420,15 +474,15 @@ function emitCallNode(
 		callerCtx.scopeOwned.add(pName);
 	}
 	ctx.parts.push(
-		`{const ${callerVar}=function(${paramJsNames.join(",")}){let __out='';`,
+		`{const ${callerVar}=function(${paramJsNames.join(",")}){let ${callerCtx.out}='';`,
 	);
 	hoistScopeVars(node.body, callerCtx);
 	emitNodes(node.body, callerCtx);
 	syncCounter(ctx, callerCtx);
-	ctx.parts.push("return __out;};");
+	ctx.parts.push(`return ${callerCtx.out};};`);
 	const calleeJs = emitExpr(node.calleeExpr, ctx);
 	ctx.parts.push(
-		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}__out+=${resVar}==null?'':String(${resVar});}`,
+		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}${emitValue(resVar, ctx)}}`,
 	);
 }
 
@@ -481,17 +535,14 @@ function emitFilterNode(
 	node: Extract<JinjaAstNode, { kind: "filter" }>,
 	ctx: EmitCtx,
 ): void {
-	const savedOut = nextVar(ctx);
-	ctx.parts.push(`{const ${savedOut}=__out;__out='';`);
-	const inner = childCtx(ctx);
+	const inner = caughtCtx(ctx);
+	ctx.parts.push(`{let ${inner.out}='';`);
 	hoistScopeVars(node.body, inner);
 	emitNodes(node.body, inner);
 	syncCounter(ctx, inner);
-	const filtered = emitFilterChain("__out", node.filters, ctx);
+	const filtered = emitFilterChain(inner.out, node.filters, ctx);
 	const resVar = nextVar(ctx);
-	ctx.parts.push(
-		`const ${resVar}=${filtered};__out=${savedOut}+(${resVar}==null?'':String(${resVar}));}`,
-	);
+	ctx.parts.push(`const ${resVar}=${filtered};${emitValue(resVar, ctx)}}`);
 }
 
 function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
@@ -499,16 +550,13 @@ function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 		const node = nodes[ni];
 		if (node === undefined) continue;
 		if (node.kind === "text") {
-			let merged = node.value;
-			while (ni + 1 < nodes.length && nodes[ni + 1]?.kind === "text") {
-				ni++;
-				merged += (nodes[ni] as { kind: "text"; value: string }).value;
-			}
-			ctx.parts.push(`__out+=${JSON.stringify(merged)};`);
+			ctx.parts.push(`${ctx.out}+=${JSON.stringify(node.value)};`);
+		} else if (node.kind === "live") {
+			ctx.parts.push(`${ctx.out}+=__live(${ctx.live.push(node.value) - 1});`);
 		} else if (node.kind === "output") {
 			const v = nextVar(ctx);
 			ctx.parts.push(
-				`{const ${v}=(${emitExpr(node.expr, ctx)});__out+=${v}==null?'':String(${v});}`,
+				`{const ${v}=(${emitExpr(node.expr, ctx)});${emitValue(v, ctx)}}`,
 			);
 		} else if (node.kind === "set") {
 			emitSetNode(node, ctx);
@@ -543,9 +591,12 @@ function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 export function compileJinjaAstToAot(
 	ast: JinjaAstNode[],
 	helpers: CodegenHelpers,
-): ((ctx: Record<string, unknown>) => string) | null {
+): ((ctx: Record<string, unknown>, held: HeldOutput) => string) | null {
 	const ctx: EmitCtx = {
-		parts: ['"use strict";let __out="";let __caller=undefined;'],
+		parts: ['"use strict";let __out="";let __caller=undefined;let __last;'],
+		live: [],
+		out: "__out",
+		caught: false,
 		locals: new Map<string, string>(),
 		scopeOwned: new Set<string>(),
 		loopDepth: 0,
@@ -555,7 +606,8 @@ export function compileJinjaAstToAot(
 	try {
 		hoistScopeVars(ast, ctx);
 		emitNodes(ast, ctx);
-	} catch {
+	} catch (error) {
+		if (error instanceof JinjaTemplateError) throw error;
 		return null;
 	}
 	ctx.parts.push("return __out;");
@@ -571,6 +623,8 @@ export function compileJinjaAstToAot(
 			"__get",
 			"__prop",
 			"__scope",
+			"__live",
+			"__value",
 			code,
 		) as (
 			it: CodegenHelpers["isTruthy"],
@@ -582,8 +636,10 @@ export function compileJinjaAstToAot(
 			sg: typeof safeScopeGet,
 			sp: typeof safePropGet,
 			scope: Record<string, unknown>,
+			li: (index: number) => string,
+			va: HeldOutput["value"],
 		) => string;
-		return (scope: Record<string, unknown>) =>
+		return (scope, held) =>
 			fn(
 				helpers.isTruthy,
 				helpers.toArray,
@@ -594,6 +650,8 @@ export function compileJinjaAstToAot(
 				safeScopeGet,
 				safePropGet,
 				scope,
+				(index) => held.live(ctx.live[index] ?? ""),
+				held.value,
 			);
 	} catch {
 		return null;

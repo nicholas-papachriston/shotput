@@ -22,14 +22,14 @@ Shotput is a programmatic templating library for managing personas, system promp
 - Security validation for all paths
 - **Templating sources:** file paths, directory paths, glob/regex, HTTP, S3 (including directory buckets), functions, [Anthropic Skills](https://github.com/anthropics/skills), SQLite, Redis, custom source plugins
 - **Conditionals and loops:** `{{#if}}` / `{{#each}}` with `context`, `env`, `params`
-- **Optional native Jinja2 syntax mode:** `{% if %}`, `{% elif %}`, `{% else %}`, `{% for %}` (+ `else`), `{% set %}`, `{% with %}`, `{% macro %}`, `{% raw %}`, `{% include "..." %}`, filters/tests via `templateSyntax("jinja2")` (or auto-detected from `.jinja`, `.jinja2`, `.j2` template files)
+- **Optional native Jinja2 syntax mode:** `{% if %}`, `{% elif %}`, `{% else %}`, `{% for %}` (+ `else`, `if`), `{% break %}`, `{% continue %}`, `{% set %}` (also as a block), `{% with %}`, `{% macro %}`, `{% call %}`, `{% filter %}`, `{% raw %}`, `{% include "..." %}`, filters/tests via `templateSyntax("jinja2")` (or auto-detected from `.jinja`, `.jinja2`, `.j2` template files)
 - **Variable substitution:** `{{context.x}}`, `{{params.x}}`, `{{env.X}}` (nested paths supported)
 - **Token-aware budgeting and semantic compression:** optional `tokenizer` and `compressor`
 - **Lifecycle hooks:** preResolve, postResolveSource, postAssembly, preOutput
 - **Output modes:** flat, sectioned, or messages (system/user/assistant)
 - **Commands and subagents:** `{{command:name}}`, `{{subagent:name}}`
 - **Open Knowledge Format (OKF):** first-class concept parsing via `.parseOkf(true)` — preferred document metadata (`output.okf`, `resultMetadata[].okf`) with YAML stripped from assembled prompts
-- **Embedded shell execution:** `{{shell:printf 'hello'}}` (requires `allowShell: true`)
+- **Embedded shell execution:** `{{shell:printf 'hello'}}` (requires `allowShell: true`); only shell placeholders written in the template run
 - **Format utilities:** in-template `{{yaml:path}}`, `{{json:path}}`, `{{jsonl:path}}`, `{{xml:path}}`, `{{md:path}}`, `{{jinja:path}}`; programmatic Markdown, JSONL, XML helpers
 
 **Template authoring for LLMs:** [llms.txt](./llms.txt) links to the [template guide](docs/llm-template-guide.txt) (syntax, patterns, pitfalls).
@@ -96,10 +96,12 @@ console.log(result.content);
 Shotput's native Jinja engine currently supports:
 
 - Output expressions: `{{ expr }}`
-- Control flow: `if/elif/else`, `for`, `for ... else`
-- Assignments and scope: `set`, `with`
-- Macros: `macro` declarations and macro invocation
-- Delimiter features: comments `{# ... #}` and `raw` blocks
+- Control flow: `if/elif/else`, `for`, `for ... else`, `for ... if`, `break`, `continue`
+- Loop values: `loop.index`, `index0`, `revindex`, `revindex0`, `first`, `last`, `length`, `depth`, `depth0`, `previtem`, `nextitem`, `cycle()`
+- Assignments and scope: `set`, block `set` with filters, `with`, `namespace()`
+- Macros: `macro` declarations with default values, macro invocation, `call` blocks with `caller()`
+- Filter blocks: `{% filter name %}`
+- Delimiter features: comments `{# ... #}`, `raw` blocks and white space control with `-`
 - Includes: `{% include "path/to/partial.jinja" %}` (resolved before compile)
 - Filters: `trim`, `upper`, `lower`, `default`, `length`
 - Tests: `divisibleby`, `defined`, `undefined`, `odd`, `even`

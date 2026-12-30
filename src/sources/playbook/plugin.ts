@@ -13,6 +13,7 @@ export interface PlaybookPluginOptions {
 /**
  * Creates a SourcePlugin that resolves {{playbook://<id>}} placeholders.
  * Playbooks are evolving memory files (Agentic Context Engineering).
+ * Their text is data: placeholders in it stay text.
  * If the playbook does not exist, it returns an empty string.
  */
 export function createPlaybookPlugin(
@@ -23,7 +24,7 @@ export function createPlaybookPlugin(
 
 	return {
 		name: "playbook",
-		canContainTemplates: true,
+		canContainTemplates: false,
 		matches: (rawPath: string) => rawPath.startsWith("playbook://"),
 		async resolve(ctx: SourceContext): Promise<SourceResolution> {
 			const id = ctx.rawPath.slice("playbook://".length).trim();

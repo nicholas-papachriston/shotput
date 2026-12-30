@@ -3,7 +3,8 @@ import { type ShotputConfig, createConfig } from "../config";
 import { getLogger } from "../logger";
 import { parseYamlFrontmatterObject } from "../okf";
 import { interpolationStream } from "../runtime/interpolationStream";
-import { validatePath } from "../security";
+import { validateInFolder, validatePath } from "../security";
+import { recordTemplate } from "../heldText";
 import { consumeStreamToString } from "../streamUtils";
 import type { ShotputOutput } from "../types";
 import type { SourcePlugin } from "./plugins";
@@ -90,11 +91,10 @@ export const createSubagentPlugin = (): SourcePlugin => ({
 
 		let found: string | undefined;
 		for (const dir of subagentSearchDirs(config.subagentsDir)) {
-			const validatedPath = validatePath(
-				config,
-				join(base, dir, `${name}.md`),
-				base,
-			);
+			const folder = join(base, dir);
+			const subagentPath = join(folder, `${name}.md`);
+			validateInFolder(subagentPath, folder, `Subagent ${name}`);
+			const validatedPath = validatePath(config, subagentPath, base);
 			if (await Bun.file(validatedPath).exists()) {
 				found = validatedPath;
 				break;
@@ -112,7 +112,7 @@ export const createSubagentPlugin = (): SourcePlugin => ({
 		log.info(`Resolved subagent [${name}]`);
 
 		return {
-			content: body,
+			content: recordTemplate(config, body),
 			remainingLength: remainingLength - usedLength,
 		};
 	},

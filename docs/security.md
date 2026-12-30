@@ -9,6 +9,7 @@ This document outlines security considerations and best practices when using Sho
 - [File System Security](#file-system-security)
 - [HTTP Security](#http-security)
 - [Function Execution Security](#function-execution-security)
+- [Shell Execution Security](#shell-execution-security)
 - [S3/R2 Security](#s3r2-security)
 - [Database Security](#database-security)
 - [Skills Security](#skills-security)
@@ -19,7 +20,7 @@ This document outlines security considerations and best practices when using Sho
 
 ## Overview
 
-Shotput processes templates that can include content from various sources: local files, HTTP endpoints, S3/R2 buckets, and custom functions. Each source type presents different security considerations.
+Shotput processes templates that can include content from various sources: local files, HTTP endpoints, S3/R2 buckets, and custom functions. Each source type presents different security considerations. A template is code, so render only templates from people you trust.
 
 **Key Security Principles:**
 
@@ -145,14 +146,25 @@ ln -s /etc/passwd ./data/passwd
 Always restrict HTTP access to specific domains:
 
 ```typescript
-// BAD: Allows any domain
-shotput().allowHttp(true).allowedDomains([])  // Empty = all allowed
+// BAD: Allows every public host
+shotput().allowHttp(true).allowedDomains([])  // Empty = all public hosts
 
 // GOOD: Explicit allowlist
 shotput()
   .allowHttp(true)
   .allowedDomains(["api.github.com", "api.example.com"])
 ```
+
+The allow list compares hosts:
+
+| Entry | Allows |
+|-------|--------|
+| `example.com` | This host, on the standard port |
+| `.example.com` | Every name below `example.com`, not `example.com` itself |
+| `example.com:8443` | This host on this port |
+| `example.com/api` | `/api` and everything below it, but no path with `%2f` or `%5c` |
+
+An entry that cannot be read, such as `https://example.com`, `*.example.com` or an empty one (also from a comma at the end of `ALLOWED_DOMAINS`), is an error, and no request is sent.
 
 ### Request Timeouts
 
@@ -169,15 +181,25 @@ shotput()
 Shotput can be used to make HTTP requests. Prevent SSRF attacks:
 
 ```typescript
-// BAD: Can access internal services
+// BAD: Can read every public host
 shotput().allowHttp(true).allowedDomains([])
 
 // GOOD: Explicit external-only allowlist
-// Do NOT allow: localhost, 127.0.0.1, 10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12
 shotput()
   .allowHttp(true)
   .allowedDomains(["api.external-service.com"])
 ```
+
+**What Shotput enforces**, for web pages, for the length planning and for remote skills:
+
+- The name of the host is looked up, and every address of it must be public. A name without an address is refused. This also holds for hosts in `allowedDomains`.
+- The request goes to an address that was checked. The certificate must be for the name in the URL.
+- A redirect is a new request with the same checks. At most five are followed. A login in the URL and other headers do not go to another origin.
+- `httpTimeout` is one limit for the look-up, all redirects and the page.
+
+To use an internal page, read it in your own code and pass it as a context value. The same goes for a page on `localhost` during development.
+
+**With a proxy** (`HTTP_PROXY`, `HTTPS_PROXY`), the host is still looked up on this machine, and the proxy gets the address in place of the name. `NO_PROXY` is compared with the address too.
 
 **Additional Protection:**
 
@@ -255,6 +277,70 @@ Before enabling function execution, consider:
 - Can this be done with template logic?
 - Can this be pre-processed?
 - Can this use a safer data transformation approach?
+
+## Values and Data
+
+Only text that is written in the template is read as template text. The template is the root text and the local files that it includes, also command, subagent and local skill files, and the text of a custom source with `canContainTemplates: true`.
+
+**What stays text:**
+
+- Values: `{{context.x}}`, `{{params.x}}`, `{{env.X}}`, loop items, command parameters and the output of a Jinja2 expression.
+- Data: HTTP responses, S3 objects, database rows, shell output, the output of functions, remote skills, playbooks and custom sources with `canContainTemplates: false`.
+
+Placeholders, blocks and section markers in them appear in the output as they are. Do not keep template text in `context`; put it in a file or in the root template.
+
+The text of a Jinja2 `macro`, block `set`, `filter` or `call` is a value as well, also where you write it yourself: with `{% set p %}{% raw %}{{./notes.md}}{% endraw %}{% endset %}`, the output of `{{ p }}` is the text `{{./notes.md}}` and not the file. Write such a placeholder outside these blocks.
+
+**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, so allow only the values that you expect. A link inside an allowed folder is followed, also to a file outside it. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+
+**The kind and the target come from the template or the settings.** A value only chooses something inside the target:
+
+| Placeholder | A value can be |
+|-------------|----------------|
+| Whole placeholder, `{{{{context.x}}}}` | A local path or a web address |
+| File, folder, pattern, `yaml:`, `jinja:` and other formats | Any part of the path |
+| Web address | The whole host or address, or anything after the first slash |
+| `s3://bucket/` | Anything after the bucket and its slash |
+| `skill:github:owner/repo/` | Anything after the repository and its slash |
+| `command:`, `subagent:`, `skill:` | The name; the file must be in `commandsDir`, a subagent folder or `skillsDir` |
+| `command:name key=` | A name or value of a parameter |
+| Custom source | Anything after the kind, such as `my:`. The source must check the value itself |
+| `TemplateType.Function:`, `redis://`, `sqlite://`, `shell:` | Nothing |
+
+A value in another place fails the run, whatever the value is. A name that leads out of its folder gives an error text.
+
+**A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. A value also cannot be a part of a host that the template begins to write: `{{https://api.example.com{{context.x}}}}` fails the run. It can stand after the first slash, or be the whole host or address; `allowedDomains` then says which hosts it can name. In a path, use `encodeURIComponent` on the value in your own code, because `..` or `?` in it can lead to another page of that host. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
+
+```typescript
+const rows = db.query("SELECT name FROM users WHERE team = ?").all(team);
+
+await shotput().template("{{context.rows}}").context({ rows: JSON.stringify(rows) }).run();
+```
+
+**Hooks and compressors** get the real text. When they change it, Shotput finds the inserted texts again by their number and order. If these are not the same as before, the whole result stays text and a warning is logged once. In a text with inserted braces, a placeholder that a hook adds stays text too. Data stays text after any hook.
+
+With `outputMode` "sectioned" or "messages", the sections are still read after such a change when no inserted text has a section marker in it and the change leaves all section markers as they were. In other cases the run fails with an error that names the hook or compressor. Change the values before the run then, or change the sections in a `preOutput` hook.
+
+When no inserted text has a brace, all of the changed text counts as template text. A section marker that a hook writes there is read, and so is a placeholder that a `postResolveSource` hook writes. Do not build one from a value. A placeholder that a `postAssembly` hook writes stays text.
+
+## Shell Execution Security
+
+Shell execution is disabled by default. With `.allowShell(true)`, only shell placeholders written in the template run.
+
+**What counts as the template:** the root template (after `preResolve` hooks), local files that it includes by path, folder, glob or format prefix, Jinja2 files and includes (in the text outside expressions and tags), and command, subagent and local skill files.
+
+**What stays text:** shell placeholders in context values, HTTP responses, S3 objects, database rows, remote skills, playbooks, the output of functions, custom sources and shell commands, strings in a Jinja2 expression or `{% set %}`, and text that a hook or a compressor adds. The run goes on, and a warning is logged once.
+
+**Write the command out in full.** A shell placeholder that has a variable, a command parameter, a loop item, a file or a Jinja2 expression or tag inside it fails the run, whatever the value is. A shell placeholder inside a Jinja2 `macro`, block `set`, `filter` or `call` fails the run too, because these blocks turn their text into a value. Run the command in your own code and pass its output as a context value:
+
+```typescript
+// Fails: {{shell:git log --author={{context.author}}}}
+const log = await Bun.$`git log --author=${author}`.text();
+
+await shotput().template("{{context.log}}").context({ log }).run();
+```
+
+**Trust every file under `allowedBasePaths`.** Any local file that a template includes counts as the template. While shell is allowed, keep folders where users can put files outside the allowed paths. A `preResolve` hook must not put outside text into the template.
 
 ## S3/R2 Security
 
@@ -386,8 +472,9 @@ shotput()
 **What Shotput enforces:**
 
 - Paths containing `..` or `~` are rejected immediately.
-- The resolved absolute path must start with one of the `allowedBasePaths` entries.
+- The resolved absolute path must be one of the `allowedBasePaths` entries or lie below it.
 - Databases are opened with `{ readonly: true }` -- no writes are possible.
+- The query is written out in full in the template. A value in it fails the run; see [Values and Data](#values-and-data).
 
 ### Redis
 
@@ -448,6 +535,8 @@ shotput()
     "anthropics/skills",          // Trusted third party
   ])
 ```
+
+A remote skill is read only from the `skills` folder of its repository, also after a redirect. A skill name with `%`, `\`, `?` or `#` is refused. `allowHttp` and `allowedDomains` do not apply to remote skills.
 
 ### Supply Chain Security
 
@@ -537,7 +626,7 @@ const base = shotput()
       ? ["api.example.com"]
       : env === "staging"
         ? ["api.staging.example.com"]
-        : []  // development: all domains allowed
+        : []  // development: all public hosts
   )
   .httpTimeout(env === "production" ? 5000 : 30000)
   .maxPromptLength(env === "production" ? 50000 : 100000)
@@ -550,6 +639,7 @@ const base = shotput()
 
 - [ ] Review all `allowedBasePaths` -- are they minimal?
 - [ ] Disable `.allowFunctions(false)` unless absolutely necessary
+- [ ] Leave `.allowShell(false)` unless every file under `allowedBasePaths` is trusted
 - [ ] Set `.allowRemoteSkills(false)`
 - [ ] Configure `.allowedDomains()` if HTTP is enabled
 - [ ] Use environment variables for all credentials (S3, Redis)
@@ -609,8 +699,8 @@ const base = shotput()
 
 **Mitigation:**
 
+- Private and local addresses are refused by Shotput
 - Use `allowedDomains` whitelist
-- Never allow `localhost`, `127.0.0.1`, or internal IPs
 - Use network-level controls
 
 ### 3. Credential Exposure

@@ -7,13 +7,19 @@ import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "./hooks";
 import { getLogger } from "./logger";
 import { type TemplateTask, planTemplates } from "./parallelPlan";
 import { Semaphore } from "./semaphore";
+import {
+	PlaceholderError,
+	holdData,
+	reattachText,
+	restoreText,
+	throwIfRefused,
+} from "./heldText";
 import { getHandler } from "./sources/handlers";
+import { isRemoteSkill } from "./skill";
 import { getMatchingPlugin } from "./sources/plugins";
 import { getCountFnAsync } from "./tokens";
 import type { ProcessingProgress, TemplateResult } from "./types";
 import { TemplateType } from "./types";
-
-const LITERAL_PLACEHOLDER_PREFIX = "__SHOTPUT_LITERAL_";
 
 const RULE_VAR_MARKERS = [
 	"{{#",
@@ -65,15 +71,6 @@ function formatTaskError(error: string, path: string): string {
 	return `[Error reading ${path}]`;
 }
 
-function fallbackReplacement(
-	task: TemplateTask,
-	processed: ProcessedContent | null,
-	result: TemplateResult,
-): string {
-	if (result.error) return formatTaskError(result.error, task.path);
-	return processed?.replacement ?? "";
-}
-
 function stitchContent(content: string, parts: ReplacementPart[]): string {
 	const segments: string[] = [];
 	let lastEnd = 0;
@@ -111,6 +108,7 @@ export class ParallelProcessor {
 		try {
 			return await operation();
 		} catch (error) {
+			if (error instanceof PlaceholderError) throw error;
 			if (attempt >= this.retryConfig.maxRetries) {
 				log.error(`Failed after ${attempt} retries for ${taskPath}: ${error}`);
 				throw error;
@@ -125,6 +123,25 @@ export class ParallelProcessor {
 
 			await new Promise((resolve) => setTimeout(resolve, delay));
 			return this.retryWithBackoff(operation, taskPath, attempt + 1);
+		}
+	}
+
+	/** Data stays text as a whole, also after a hook or a compressor. */
+	private isData(task: TemplateTask): boolean {
+		switch (task.type) {
+			case TemplateType.Http:
+			case TemplateType.S3:
+			case TemplateType.Function:
+				return true;
+			case TemplateType.Skill:
+				return isRemoteSkill(task.path);
+			case TemplateType.Custom:
+				return (
+					getMatchingPlugin(this.config, task.path)?.canContainTemplates !==
+					true
+				);
+			default:
+				return false;
 		}
 	}
 
@@ -143,8 +160,9 @@ export class ParallelProcessor {
 			this.config.tokenizer ? await countFnAsync(text) : text.length;
 
 		if (task.isCycle) {
-			const replacement = `[Cycle detected: ${task.path}]`;
-			const len = await lengthOf(replacement);
+			const message = `[Cycle detected: ${task.path}]`;
+			const replacement = holdData(this.config, message);
+			const len = await lengthOf(message);
 			return {
 				task,
 				processed: { match: task.match, replacement, length: len },
@@ -154,12 +172,13 @@ export class ParallelProcessor {
 					length: len,
 					truncated: false,
 					processingTime: Date.now() - startTime,
-					content: replacement,
+					content: message,
 				},
 			};
 		}
 
 		const operation = async () => {
+			throwIfRefused(this.config);
 			const handler = getHandler(task.type);
 			const result = await handler(
 				this.config,
@@ -169,6 +188,7 @@ export class ParallelProcessor {
 				remainingLength,
 				task.basePath ?? process.cwd(),
 			);
+			throwIfRefused(this.config);
 			const operationResults = result.operationResults;
 			const combinedRemainingCount = result.combinedRemainingCount;
 
@@ -177,16 +197,28 @@ export class ParallelProcessor {
 			if (task.needsCompression && this.config.compressor) {
 				const budget = task.compressionBudget ?? 0;
 				const unit = this.config.tokenizer ? "tokens" : "chars";
-				replacement = await Promise.resolve(
-					this.config.compressor(replacement, { maxBudget: budget, unit }),
+				const compressed = await Promise.resolve(
+					this.config.compressor(restoreText(this.config, replacement), {
+						maxBudget: budget,
+						unit,
+					}),
+				);
+				replacement = reattachText(
+					this.config,
+					replacement,
+					compressed,
+					"compressor",
 				);
 			}
 
-			const isError =
-				replacement.startsWith("[Error") ||
-				replacement.startsWith("[Security Error");
+			if (this.isData(task)) {
+				replacement = holdData(this.config, replacement, task.isNested);
+			}
 
-			const len = await lengthOf(replacement);
+			const written = restoreText(this.config, replacement);
+			const isError =
+				written.startsWith("[Error") || written.startsWith("[Security Error");
+			const len = await lengthOf(written);
 
 			return {
 				task,
@@ -201,8 +233,8 @@ export class ParallelProcessor {
 					length: len,
 					truncated: combinedRemainingCount === 0,
 					processingTime: Date.now() - startTime,
-					content: replacement,
-					error: isError ? replacement : undefined,
+					content: written,
+					error: isError ? written : undefined,
 					okf: result.okf,
 					okfDocuments: result.okfDocuments,
 				},
@@ -212,6 +244,7 @@ export class ParallelProcessor {
 		try {
 			return await this.retryWithBackoff(operation, task.path);
 		} catch (error) {
+			if (error instanceof PlaceholderError) throw error;
 			return {
 				task,
 				processed: null,
@@ -232,23 +265,14 @@ export class ParallelProcessor {
 		templateResult: TemplateResult,
 		processed: ProcessedContent,
 		maxLength: number,
-		literalBox?: { literals: Map<string, string> },
 	): Promise<string> {
 		let replacement = processed.replacement;
-		if (task.type === TemplateType.Custom && literalBox) {
-			const plugin = getMatchingPlugin(this.config, task.path);
-			if (plugin && !plugin.canContainTemplates && replacement) {
-				const key = `${LITERAL_PLACEHOLDER_PREFIX}${literalBox.literals.size}__`;
-				literalBox.literals.set(key, replacement);
-				replacement = key;
-			}
-		}
 		const postSourceHooks = getPostResolveSourceHooks(this.config);
 		if (postSourceHooks.length > 0) {
 			const sourceResult = {
 				type: templateResult.type,
 				path: templateResult.path,
-				content: replacement,
+				content: restoreText(this.config, replacement),
 				remainingLength: maxLength - processed.length,
 				metadata: templateResult,
 			};
@@ -256,9 +280,27 @@ export class ParallelProcessor {
 				sourceResult,
 				postSourceHooks,
 			);
-			replacement = afterHook.content;
+			replacement = this.isData(task)
+				? holdData(this.config, afterHook.content, task.isNested)
+				: reattachText(
+						this.config,
+						replacement,
+						afterHook.content,
+						"postResolveSource hook",
+					);
 		}
 		return replacement;
+	}
+
+	private errorReplacement(
+		task: TemplateTask,
+		processed: ProcessedContent | null,
+		result: TemplateResult,
+	): string {
+		return (
+			processed?.replacement ??
+			holdData(this.config, formatTaskError(result.error ?? "", task.path))
+		);
 	}
 
 	private settleTaskOutcomes(
@@ -302,7 +344,10 @@ export class ParallelProcessor {
 			this.processedTemplates.push(result);
 			const hooked = hookedReplacements.get(task.matchIndex);
 			const replacement =
-				hooked ?? fallbackReplacement(task, processed, result);
+				hooked ??
+				(result.error
+					? this.errorReplacement(task, processed, result)
+					: (processed?.replacement ?? ""));
 			if ((!result.error && processed) || result.error) {
 				parts.push({
 					start: task.matchIndex,
@@ -323,7 +368,6 @@ export class ParallelProcessor {
 		maxLength: number,
 		onProgress: ((progress: ProcessingProgress) => void) | undefined,
 		emit: SegmentSink | undefined,
-		literalBox: { literals: Map<string, string> } | undefined,
 	): Promise<{
 		hookedReplacements: Map<number, string>;
 		lastEmittedEnd: number;
@@ -387,11 +431,14 @@ export class ParallelProcessor {
 							templateResult,
 							processed,
 							maxLength,
-							literalBox,
 						);
 						hookedReplacements.set(task.matchIndex, replacement);
 					} else if (templateResult.error) {
-						replacement = formatTaskError(templateResult.error, task.path);
+						replacement = this.errorReplacement(
+							task,
+							processed,
+							templateResult,
+						);
 						hookedReplacements.set(task.matchIndex, replacement);
 					} else {
 						replacement = "";
@@ -411,6 +458,7 @@ export class ParallelProcessor {
 		});
 
 		const settledResults = await Promise.allSettled(processingPromises);
+		throwIfRefused(this.config);
 		const settled = this.settleTaskOutcomes(settledResults, selectedTasks);
 		if (settled.hasError) hasError = true;
 
@@ -433,7 +481,6 @@ export class ParallelProcessor {
 		onProgress?: (progress: ProcessingProgress) => void,
 		expandingPaths?: Set<string>,
 		emit?: SegmentSink,
-		literalBox?: { literals: Map<string, string> },
 	): Promise<{
 		content: string;
 		metadata: TemplateResult[];
@@ -478,7 +525,6 @@ export class ParallelProcessor {
 			maxLength,
 			onProgress,
 			emit,
-			literalBox,
 		);
 		parallel.results.sort((a, b) => a.task.matchIndex - b.task.matchIndex);
 

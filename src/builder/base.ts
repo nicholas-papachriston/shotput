@@ -150,8 +150,9 @@ export abstract class ShotputBase<T> {
 	}
 
 	/**
-	 * Allowlist of hostnames that HTTP/HTTPS sources may contact. An empty array permits
-	 * all domains. Default: `[]` (all allowed).
+	 * Allowlist of hostnames that HTTP/HTTPS sources may contact. With an
+	 * empty array every public host is allowed, and private addresses are not.
+	 * Default: `[]`.
 	 */
 	allowedDomains(value: string[]): T {
 		return this._merge({ allowedDomains: value });
@@ -175,6 +176,7 @@ export abstract class ShotputBase<T> {
 
 	/**
 	 * Permit `{{shell:...}}` placeholder execution via shell command execution.
+	 * Only shell placeholders written in the template run.
 	 * Default: `false`.
 	 */
 	allowShell(value: boolean): T {
