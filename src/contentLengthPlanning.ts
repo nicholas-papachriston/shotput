@@ -1,6 +1,7 @@
 import type { ShotputConfig } from "./config";
 import { getLogger } from "./logger";
 import type { TemplateTask } from "./parallelPlan";
+import { validatePath } from "./security";
 import type { Semaphore } from "./semaphore";
 import { getMatchingPlugin } from "./sources/plugins";
 import type { ProcessingProgress } from "./types";
@@ -21,14 +22,14 @@ export async function estimateContentLength(
 	try {
 		switch (task.type) {
 			case TemplateType.File: {
-				const file = Bun.file(task.path);
+				const file = Bun.file(validatePath(config, task.path));
 				return file.size;
 			}
 
 			case TemplateType.Format: {
 				const colon = task.path.indexOf(":");
 				const filePath = colon >= 0 ? task.path.slice(colon + 1) : task.path;
-				const file = Bun.file(filePath);
+				const file = Bun.file(validatePath(config, filePath));
 				return file.size;
 			}
 
