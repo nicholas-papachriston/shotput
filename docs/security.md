@@ -289,7 +289,23 @@ Only text that is written in the template is read as template text. The template
 
 Placeholders, blocks and section markers in them appear in the output as they are. Do not keep template text in `context`; put it in a file or in the root template.
 
-**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, and a value that is the whole path can also name a function file when functions are allowed. Allow only the values that you expect. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, so allow only the values that you expect. A link inside an allowed folder is followed, also to a file outside it. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+
+**The kind and the target come from the template or the settings.** A value only chooses something inside the target:
+
+| Placeholder | A value can be |
+|-------------|----------------|
+| Whole placeholder, `{{{{context.x}}}}` | A local path or a web address |
+| File, folder, pattern, `yaml:`, `jinja:` and other formats | Any part of the path |
+| Web address | The whole host or address, or anything after the first slash |
+| `s3://bucket/` | Anything after the bucket and its slash |
+| `skill:github:owner/repo/` | Anything after the repository and its slash |
+| `command:`, `subagent:`, `skill:` | The name; the file must be in `commandsDir`, a subagent folder or `skillsDir` |
+| `command:name key=` | A name or value of a parameter |
+| Custom source | Anything after the kind, such as `my:`. The source must check the value itself |
+| `TemplateType.Function:`, `redis://`, `sqlite://`, `shell:` | Nothing |
+
+A value in another place fails the run, whatever the value is. A name that leads out of its folder gives an error text.
 
 **A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. A value also cannot be a part of a host that the template begins to write: `{{https://api.example.com{{context.x}}}}` fails the run. It can stand after the first slash, or be the whole host or address; `allowedDomains` then says which hosts it can name. In a path, use `encodeURIComponent` on the value in your own code, because `..` or `?` in it can lead to another page of that host. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
 

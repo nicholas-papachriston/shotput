@@ -7,9 +7,9 @@ import {
 	findReferences,
 	isOutsideLiveText,
 	PlaceholderError,
-	refuseInHost,
 	restoreText,
 } from "./heldText";
+import { checkTarget } from "./placeholderTarget";
 import { findTemplateType } from "./template";
 import { TemplateType } from "./types";
 
@@ -141,6 +141,7 @@ export async function planTemplates(
 
 		if (formatMatch) {
 			const format = formatMatch[1];
+			checkTarget(config, TemplateType.Format, placeholderPath(match), rawPath);
 			const pathWithoutPrefix = rawPath.slice(format.length + 1).trim();
 			const path = resolveTemplatePath(basePath, pathWithoutPrefix, config);
 			tasks.push({
@@ -177,9 +178,7 @@ export async function planTemplates(
 				continue;
 			}
 
-			if (templateType === TemplateType.Http) {
-				refuseInHost(config, placeholderPath(match));
-			}
+			checkTarget(config, templateType, placeholderPath(match), rawPath);
 
 			if (templateType === TemplateType.Custom) {
 				path = rawPath;

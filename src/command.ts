@@ -10,7 +10,7 @@ import { evaluateRules } from "./language/shotput/rules";
 import { substituteVariables } from "./language/shotput/variables";
 import { hasNestedPlaceholder, placeholderPath } from "./placeholders";
 import { getLogger } from "./logger";
-import { validatePath } from "./security";
+import { validateInFolder, validatePath } from "./security";
 import type { SourcePlugin } from "./sources/plugins";
 import { parseYaml } from "./yaml";
 
@@ -152,7 +152,9 @@ export const createCommandPlugin = (): SourcePlugin => ({
 		);
 
 		const base = config.allowedBasePaths?.[0] ?? process.cwd();
-		const commandPath = join(base, commandsDir, `${name}.md`);
+		const folder = join(base, commandsDir);
+		const commandPath = join(folder, `${name}.md`);
+		validateInFolder(commandPath, folder, `Command ${name}`);
 		const validatedPath = validatePath(config, commandPath, base);
 
 		const file = Bun.file(validatedPath);
