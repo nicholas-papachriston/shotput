@@ -262,6 +262,44 @@ for (const [renderer, extra] of renderers) {
 		}
 	});
 
+	describe(`an error of the author fails the run, ${renderer}`, () => {
+		const outside = "stands outside of a loop.";
+		const cases: [string, string][] = [
+			["{% break %}after", outside],
+			["a{% continue %}tail", outside],
+			["{% for i in [1] %}x{% endfor %}{% break %}", outside],
+			["{% for i in [] %}{% else %}{% break %}{% endfor %}", outside],
+			[
+				"{% for i in [1] %}{% macro m() %}{% break %}{% endmacro %}{% endfor %}",
+				outside,
+			],
+			[
+				`${WRAP}{% for i in [1] %}{% call w() %}{% continue %}{% endcall %}{% endfor %}`,
+				outside,
+			],
+			["{{ `x${n}` }}", "A template string is not supported"],
+			[
+				"{% if no %}{{ [`x`] }}{% endif %}",
+				"A template string is not supported",
+			],
+		];
+		for (const [template, message] of cases) {
+			it(template, async () => {
+				const out = await run(template + extra, { n: 1 });
+				expect(out.content).toBeUndefined();
+				expect(out.error?.name).toBe("JinjaTemplateError");
+				expect(out.error?.message).toContain(message);
+			});
+		}
+
+		it("not for a break after a macro or a backtick in a text", async () => {
+			const out = await run(
+				`{% for i in [1, 2] %}{% macro m() %}x{% endmacro %}{{ m() }}{{ "\`" }}{% break %}{% endfor %}${extra}`,
+			);
+			expect(out.content).toBe("x`");
+		});
+	});
+
 	describe(`a name comes from the context, ${renderer}`, () => {
 		const cases: [string, string][] = [
 			["{{ process }}", ""],

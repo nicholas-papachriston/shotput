@@ -16,6 +16,7 @@ import {
 	type HeldOutput,
 	type JinjaAstNode,
 	type JinjaMacroParam,
+	JinjaTemplateError,
 	compileJinjaAstToAot,
 } from "./codegen";
 import { createNamespace, isBlockedProp, makeLoopContext } from "./scope";
@@ -337,9 +338,6 @@ function compileSimpleExpr(expr: string): CompiledExpr | null {
 }
 
 const KEYWORD_MAP: Record<string, string> = {
-	and: "&&",
-	or: "||",
-	not: "!",
 	none: "null",
 	None: "null",
 	True: "true",
@@ -373,6 +371,20 @@ function skipQuotedSpan(expr: string, start: number): number {
 	return expr.length;
 }
 
+/** The names in a template string would not be read from the context. */
+function refuseTemplateString(expr: string): void {
+	let i = 0;
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (ch === 96) {
+			throw new JinjaTemplateError(
+				`A template string is not supported in a Jinja2 expression. Join the texts with "+". Expression: ${expr}`,
+			);
+		}
+		i = openingQuote(ch) === null ? i + 1 : skipQuotedSpan(expr, i);
+	}
+}
+
 function isPropertyOrObjectKey(
 	expr: string,
 	start: number,
@@ -393,6 +405,7 @@ function isPropertyOrObjectKey(
 }
 
 function toJsExpr(expr: string): string {
+	refuseTemplateString(expr);
 	let out = "";
 	let i = 0;
 	let lastEmit = 0;
@@ -483,84 +496,106 @@ function applyTest(name: string, value: unknown, args: unknown[]): boolean {
 	return false;
 }
 
-function splitTopLevelKeyword(input: string, keyword: string): string[] {
-	if (!input.includes(keyword)) return [input];
+/** Split at a word of Jinja2 that stands outside quotes and brackets. */
+function splitAtWord(input: string, word: string): string[] {
+	if (!input.includes(word)) return [input];
 	const out: string[] = [];
-	let depthParen = 0;
-	let depthBracket = 0;
-	let depthBrace = 0;
-	let quote: "'" | '"' | null = null;
-	let start = 0;
-	const kLen = keyword.length;
-	for (let i = 0; i < input.length; i++) {
-		const c = input[i];
-		if (quote !== null) {
-			if (c === quote && input[i - 1] !== "\\") quote = null;
+	const depth: NestDepth = { paren: 0, bracket: 0, brace: 0 };
+	let last = 0;
+	let i = 0;
+	while (i < input.length) {
+		const ch = input.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(input, i);
 			continue;
 		}
-		if (c === "'" || c === '"') {
-			quote = c;
+		if (!isWordPart(ch)) {
+			updateNestDepth(ch, depth);
+			i++;
 			continue;
 		}
-		if (c === "(") depthParen++;
-		else if (c === ")") depthParen--;
-		else if (c === "[") depthBracket++;
-		else if (c === "]") depthBracket--;
-		else if (c === "{") depthBrace++;
-		else if (c === "}") depthBrace--;
+		const start = i;
+		while (i < input.length && isWordPart(input.charCodeAt(i))) i++;
 		if (
-			depthParen === 0 &&
-			depthBracket === 0 &&
-			depthBrace === 0 &&
-			input.startsWith(keyword, i)
+			input.slice(start, i) === word &&
+			depth.paren === 0 &&
+			depth.bracket === 0 &&
+			depth.brace === 0 &&
+			!isPropertyOrObjectKey(input, start, i)
 		) {
-			out.push(input.slice(start, i).trim());
-			start = i + kLen;
-			i += kLen - 1;
+			out.push(input.slice(last, start).trim());
+			last = i;
 		}
 	}
-	out.push(input.slice(start).trim());
+	out.push(input.slice(last).trim());
 	return out;
 }
 
+type Logic =
+	| { word: "or" | "and"; parts: string[] }
+	| { word: "not"; inner: string };
+
+/**
+ * The outermost logic word: `or` binds weaker than `and`, `and` weaker than
+ * `not`, and `not` weaker than a comparison, a test or a filter.
+ */
+function parseLogic(expr: string): Logic | null {
+	for (const word of ["or", "and"] as const) {
+		const parts = splitAtWord(expr, word);
+		if (parts.length > 1 && !parts.includes("")) return { word, parts };
+	}
+	const [before, ...rest] = splitAtWord(expr, "not");
+	if (before !== "" || rest.length === 0) return null;
+	const inner = expr.slice(expr.indexOf("not") + 3).trim();
+	return inner === "" ? null : { word: "not", inner };
+}
+
 function compileLogicalExpr(expr: string): CompiledExpr | null {
-	const orParts = splitTopLevelKeyword(expr, " or ");
-	if (orParts.length > 1) {
-		const fns = orParts.map((p) => compileExpr(p));
-		return (scope) => {
-			for (const fn of fns) {
-				const v = fn(scope);
-				if (isTruthy(v)) return v;
-			}
-			return false;
-		};
-	}
-	const andParts = splitTopLevelKeyword(expr, " and ");
-	if (andParts.length > 1) {
-		const fns = andParts.map((p) => compileExpr(p));
-		return (scope) => {
-			let last: unknown = true;
-			for (const fn of fns) {
-				last = fn(scope);
-				if (!isTruthy(last)) return last;
-			}
-			return last;
-		};
-	}
-	if (expr.startsWith("not ")) {
-		const inner = compileExpr(expr.slice(4));
+	const logic = parseLogic(expr);
+	if (logic === null) return null;
+	if (logic.word === "not") {
+		const inner = compileExpr(logic.inner);
 		return (scope) => !isTruthy(inner(scope));
 	}
-	return null;
+	const fns = logic.parts.map((part) => compileExpr(part));
+	const stopsAt = logic.word === "or";
+	return (scope) => {
+		let last: unknown;
+		for (const fn of fns) {
+			last = fn(scope);
+			if (isTruthy(last) === stopsAt) return last;
+		}
+		return last;
+	};
+}
+
+/** What the code of `aotExpr` calls. */
+const EXPR_HELPERS = {
+	__isTruthy: isTruthy,
+	__applyFilter: applyFilter,
+	__applyTest: applyTest,
+	__namespace: createNamespace,
+};
+
+/** A name that is not in the context is undefined and not an error. */
+function withMissingNames(scope: ExprScope): ExprScope {
+	return new Proxy(scope, {
+		has: (target, name) =>
+			name in target ||
+			!(name in globalThis || name in EXPR_HELPERS || name === "__last"),
+	});
 }
 
 function compileJsExpr(expr: string): CompiledExpr {
-	const jsExpr = toJsExpr(expr);
-	let fn: ((scopeObj: ExprScope) => unknown) | undefined;
+	const jsExpr = aotExpr(expr);
+	let fn: (scope: ExprScope, ...helpers: unknown[]) => unknown;
 	try {
-		fn = new Function("scope", `with (scope) { return (${jsExpr}); }`) as (
-			scopeObj: ExprScope,
-		) => unknown;
+		fn = new Function(
+			"scope",
+			...Object.keys(EXPR_HELPERS),
+			"__last",
+			`with (scope) { return (${jsExpr}); }`,
+		) as typeof fn;
 	} catch (error) {
 		log.warn(
 			`Failed to compile Jinja expression "${expr}": ${error instanceof Error ? error.message : String(error)}`,
@@ -569,7 +604,7 @@ function compileJsExpr(expr: string): CompiledExpr {
 	}
 	return (scope) => {
 		try {
-			return fn(scope);
+			return fn(withMissingNames(scope), ...Object.values(EXPR_HELPERS));
 		} catch (error) {
 			log.warn(
 				`Failed to evaluate Jinja expression "${expr}": ${error instanceof Error ? error.message : String(error)}`,
@@ -597,14 +632,15 @@ function compileExpr(expr: string): CompiledExpr {
 			);
 	}
 
+	const logical = compileLogicalExpr(trimmed);
+	if (logical !== null) return logical;
+
 	const hasPipe = trimmed.includes("|");
 	const hasIs = trimmed.includes(" is ");
 
 	if (!hasPipe && !hasIs) {
 		const simple = compileSimpleExpr(trimmed);
 		if (simple !== null) return simple;
-		const logical = compileLogicalExpr(trimmed);
-		if (logical !== null) return logical;
 		return compileJsExpr(trimmed);
 	}
 
@@ -629,7 +665,7 @@ function compileExpr(expr: string): CompiledExpr {
 	}
 
 	if (hasPipe) {
-		const pipeParts = splitTopLevel(trimmed, "|");
+		const pipeParts = splitFilters(trimmed);
 		if (pipeParts.length > 1) {
 			const baseExpr = compileExpr(pipeParts[0] ?? "");
 			const filters = pipeParts.slice(1).map((part) => {
@@ -652,9 +688,6 @@ function compileExpr(expr: string): CompiledExpr {
 
 	const simple = compileSimpleExpr(trimmed);
 	if (simple !== null) return simple;
-
-	const logical = compileLogicalExpr(trimmed);
-	if (logical !== null) return logical;
 
 	return compileJsExpr(trimmed);
 }
@@ -949,6 +982,8 @@ class Parser {
 	private index = 0;
 	private lastStopTag: string | undefined;
 	private lastStopPayload: string | undefined;
+	/** `break` and `continue` have a loop to act on. */
+	private inLoop = false;
 	/** The blocks around the current token that catch their text. */
 	private readonly catching: string[] = [];
 	/** For the shell and sqlite placeholders inside those blocks */
@@ -983,11 +1018,14 @@ class Parser {
 			case "call":
 				return this.parseCall(token.payload);
 			case "break":
-				this.index++;
-				return { kind: "break" };
 			case "continue":
+				if (!this.inLoop) {
+					throw new JinjaTemplateError(
+						`"{% ${token.tag} %}" stands outside of a loop. A macro or call block inside a loop does not count as part of it.`,
+					);
+				}
 				this.index++;
-				return { kind: "continue" };
+				return { kind: token.tag };
 			default:
 				this.index++;
 				return undefined;
@@ -1030,6 +1068,14 @@ class Parser {
 		return nodes;
 	}
 
+	private parseInLoop(inLoop: boolean, parse: () => Node[]): Node[] {
+		const outer = this.inLoop;
+		this.inLoop = inLoop;
+		const nodes = parse();
+		this.inLoop = outer;
+		return nodes;
+	}
+
 	/** Parse a body whose text becomes a string for an expression or filter. */
 	private parseCaught(stopMask: number, block: string): Node[] {
 		this.catching.push(block);
@@ -1066,11 +1112,13 @@ class Parser {
 			.map((v) => v.trim())
 			.filter(Boolean);
 		const rawIterable = (match[2] ?? "").trim();
-		const ifSplit = splitTopLevelKeyword(rawIterable, " if ");
+		const ifSplit = splitAtWord(rawIterable, "if");
 		const iterableExpr = (ifSplit[0] ?? "").trim();
 		const filterExpr =
 			ifSplit.length > 1 ? ifSplit.slice(1).join(" if ").trim() : undefined;
-		const body = this.parseNodes(STOP_ELSE | STOP_ENDFOR);
+		const body = this.parseInLoop(true, () =>
+			this.parseNodes(STOP_ELSE | STOP_ENDFOR),
+		);
 		let elseBody: Node[] = [];
 		if (this.lastStopTag === "else") {
 			elseBody = this.parseNodes(STOP_ENDFOR);
@@ -1127,7 +1175,9 @@ class Parser {
 	private parseMacro(payload: string): Node {
 		this.index++;
 		const sig = parseMacroSignature(payload);
-		const body = this.parseCaught(STOP_ENDMACRO, `the macro "${sig.name}"`);
+		const body = this.parseInLoop(false, () =>
+			this.parseCaught(STOP_ENDMACRO, `the macro "${sig.name}"`),
+		);
 		return {
 			kind: "macro",
 			name: sig.name,
@@ -1149,7 +1199,9 @@ class Parser {
 	private parseCall(payload: string): Node {
 		this.index++;
 		const { callerParams, calleeExpr } = parseCallHeader(payload);
-		const body = this.parseCaught(STOP_ENDCALL, "a call block");
+		const body = this.parseInLoop(false, () =>
+			this.parseCaught(STOP_ENDCALL, "a call block"),
+		);
 		return {
 			kind: "call",
 			calleeExpr,
@@ -1305,18 +1357,11 @@ function renderCallNode(
 		for (const [idx, paramName] of node.callerParams.entries()) {
 			child[paramName] = args[idx];
 		}
-		// A macro that the body calls must not get this caller again.
-		const own = call.caller;
-		call.caller = prevCaller;
-		try {
-			return renderNodes(node.body, child, getExpr, {
-				signal: "none",
-				call,
-				held: asWritten,
-			});
-		} finally {
-			call.caller = own;
-		}
+		return renderNodes(node.body, child, getExpr, {
+			signal: "none",
+			call,
+			held: asWritten,
+		});
 	};
 	try {
 		const val = getExpr(node.calleeExpr)(scope);
@@ -1380,20 +1425,28 @@ function macroFunction(
 ): Caller {
 	return (...args: unknown[]) => {
 		const child = Object.create(scope) as ExprScope;
-		child["caller"] = ctrl.call.caller;
-		for (const [idx, param] of node.params.entries()) {
-			child[param.name] =
-				args[idx] !== undefined
-					? args[idx]
-					: param.defaultExpr !== undefined
-						? getExpr(param.defaultExpr)(child)
-						: undefined;
+		const { call } = ctrl;
+		const { caller } = call;
+		child["caller"] = caller;
+		// A macro that this one calls must not get its caller.
+		call.caller = undefined;
+		try {
+			for (const [idx, param] of node.params.entries()) {
+				child[param.name] =
+					args[idx] !== undefined
+						? args[idx]
+						: param.defaultExpr !== undefined
+							? getExpr(param.defaultExpr)(child)
+							: undefined;
+			}
+			return renderNodes(node.body, child, getExpr, {
+				signal: "none",
+				call,
+				held: asWritten,
+			});
+		} finally {
+			call.caller = caller;
 		}
-		return renderNodes(node.body, child, getExpr, {
-			signal: "none",
-			call: ctrl.call,
-			held: asWritten,
-		});
 	};
 }
 
@@ -1501,13 +1554,116 @@ function rewriteNamespaceExpr(trimmed: string): string | null {
 	return `__namespace({${pairs.join(",")}})`;
 }
 
-function aotExpr(expr: string): string {
-	const trimmed = expr.trim();
+/** The parts of a filter chain. `||` is not one. */
+function splitFilters(expr: string): string[] {
+	return expr.includes("||") ? [expr] : splitTopLevel(expr, "|");
+}
 
+/**
+ * The code for logic words. They decide as `if` does, so an empty list is
+ * false, and `or` and `and` give one of their values.
+ */
+function aotLogic(logic: Logic): string {
+	if (logic.word === "not") return `!__isTruthy(${aotExpr(logic.inner)})`;
+	return logic.parts
+		.map((part) => aotExpr(part))
+		.reduce((left, right) =>
+			logic.word === "or"
+				? `(__isTruthy(__last=(${left}))?__last:(${right}))`
+				: `(__isTruthy(__last=(${left}))?(${right}):__last)`,
+		);
+}
+
+/** The end of a bracket group, or the end of the text if it stays open. */
+function groupEnd(expr: string, open: number): number {
+	const depth: NestDepth = { paren: 0, bracket: 0, brace: 0 };
+	let i = open;
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+			continue;
+		}
+		updateNestDepth(ch, depth);
+		if (depth.paren + depth.bracket + depth.brace === 0) return i;
+		i++;
+	}
+	return expr.length;
+}
+
+/** `,`, `:` or the `?` of a condition; not `?.` or `??`. */
+function isSeparator(expr: string, i: number): boolean {
+	const ch = expr.charCodeAt(i);
+	if (ch === 44 || ch === 58) return true;
+	if (ch !== 63) return false;
+	const next = expr.charCodeAt(i + 1);
+	return next !== 46 && next !== 63 && expr.charCodeAt(i - 1) !== 63;
+}
+
+function isOpenBracket(ch: number): boolean {
+	return ch === 40 || ch === 91 || ch === 123;
+}
+
+/** Translate each part between separators on its own. */
+function aotExpr(expr: string): string {
+	const out: string[] = [];
+	let last = 0;
+	let i = 0;
+	const add = (end: number): void => {
+		const part = expr.slice(last, end);
+		out.push(part.trim() === "" ? part : aotExpr(part));
+	};
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+		} else if (isOpenBracket(ch)) {
+			i = groupEnd(expr, i) + 1;
+		} else {
+			if (isSeparator(expr, i)) {
+				add(i);
+				out.push(expr.charAt(i));
+				last = i + 1;
+			}
+			i++;
+		}
+	}
+	if (last === 0) return aotSingle(expr.trim());
+	add(expr.length);
+	return out.join("");
+}
+
+/** Translate what stands in the brackets of an expression. */
+function aotGroups(expr: string): string {
+	let out = "";
+	let last = 0;
+	let i = 0;
+	while (i < expr.length) {
+		const ch = expr.charCodeAt(i);
+		if (openingQuote(ch) !== null || ch === 96) {
+			i = skipQuotedSpan(expr, i);
+		} else if (isOpenBracket(ch)) {
+			const end = groupEnd(expr, i);
+			out += toJsExpr(expr.slice(last, i + 1));
+			out += aotExpr(expr.slice(i + 1, end));
+			last = end;
+			i = end + 1;
+		} else {
+			i++;
+		}
+	}
+	return out + toJsExpr(expr.slice(last));
+}
+
+/** An expression without a separator outside of its brackets. */
+function aotSingle(trimmed: string): string {
 	if (trimmed.startsWith("namespace")) {
 		const rewritten = rewriteNamespaceExpr(trimmed);
 		if (rewritten !== null) return rewritten;
 	}
+
+	const logic = parseLogic(trimmed);
+	if (logic !== null) return aotLogic(logic);
 
 	if (trimmed.includes(" is ")) {
 		const isMatch = trimmed.match(AOT_EXPR_MATCH_REGEX);
@@ -1524,7 +1680,7 @@ function aotExpr(expr: string): string {
 	}
 
 	if (trimmed.includes("|")) {
-		const pipeParts = splitTopLevel(trimmed, "|");
+		const pipeParts = splitFilters(trimmed);
 		if (pipeParts.length > 1) {
 			let code = aotExpr(pipeParts[0] ?? "");
 			for (let fi = 1; fi < pipeParts.length; fi++) {
@@ -1536,7 +1692,7 @@ function aotExpr(expr: string): string {
 		}
 	}
 
-	return toJsExpr(trimmed);
+	return aotGroups(trimmed);
 }
 
 function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
@@ -1554,7 +1710,7 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 	return (ctx, held = asWritten) => compiled(ctx, held);
 }
 
-function compileTemplate(template: string): CompiledTemplate {
+function compileValid(template: string): CompiledTemplate {
 	const { tokens, refusals, whole } = separateLiveTokens(lexTemplate(template));
 	const parser = new Parser(tokens);
 	const ast = parser.parse();
@@ -1591,6 +1747,19 @@ function compileTemplate(template: string): CompiledTemplate {
 		});
 	};
 	return { ast, render: Object.assign(render, { refusals, whole }) };
+}
+
+/** An error of the author fails the run, also of a template compiled before. */
+function compileTemplate(template: string): CompiledTemplate {
+	try {
+		return compileValid(template);
+	} catch (error) {
+		if (!(error instanceof JinjaTemplateError)) throw error;
+		const render = (): string => {
+			throw error;
+		};
+		return { ast: [], render };
+	}
 }
 
 export function buildJinjaContext(

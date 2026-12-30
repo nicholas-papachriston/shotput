@@ -7,6 +7,14 @@ import {
 	safeScopeGet,
 } from "./scope";
 
+/** A template that must not run, with the reason for its author. */
+export class JinjaTemplateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "JinjaTemplateError";
+	}
+}
+
 /** What the output holds for the parts that a run keeps apart. */
 export interface HeldOutput {
 	/** For a shell or sqlite placeholder of the template */
@@ -210,6 +218,16 @@ function filtersReferenceLoop(
 	return filters.some((f) => f.args.some((a) => a.includes("loop")));
 }
 
+function macroReferencesLoop(
+	node: Extract<JinjaAstNode, { kind: "macro" }>,
+): boolean {
+	const defaults = node.params.map(({ defaultExpr }) => defaultExpr ?? "");
+	return (
+		defaults.some((expr) => expr.includes("loop")) ||
+		nodesReferenceLoop(node.body)
+	);
+}
+
 function nodeReferencesLoop(node: JinjaAstNode): boolean {
 	switch (node.kind) {
 		case "output":
@@ -241,6 +259,8 @@ function nodeReferencesLoop(node: JinjaAstNode): boolean {
 			);
 		case "call":
 			return node.calleeExpr.includes("loop") || nodesReferenceLoop(node.body);
+		case "macro":
+			return macroReferencesLoop(node);
 		default:
 			return false;
 	}
@@ -421,7 +441,7 @@ function emitMacroNode(
 	}
 
 	ctx.parts.push(
-		`${macroJsVar}=function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const ${callerJsVar}=__caller;`,
+		`${macroJsVar}=function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const ${callerJsVar}=__caller;__caller=undefined;try{`,
 	);
 	for (let pi = 0; pi < node.params.length; pi++) {
 		const p = node.params[pi];
@@ -435,7 +455,7 @@ function emitMacroNode(
 	hoistScopeVars(node.body, bodyCtx);
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
-	ctx.parts.push(`return ${bodyCtx.out};};`);
+	ctx.parts.push(`return ${bodyCtx.out};}finally{__caller=${callerJsVar};}};`);
 }
 
 function emitCallNode(
@@ -453,14 +473,13 @@ function emitCallNode(
 		callerCtx.locals.set(pName, jsVar);
 		callerCtx.scopeOwned.add(pName);
 	}
-	// A macro that the body calls must not get this caller again.
 	ctx.parts.push(
-		`{const ${callerVar}=function(${paramJsNames.join(",")}){let ${callerCtx.out}='';const __own=__caller;__caller=${prevCallerVar};try{`,
+		`{const ${callerVar}=function(${paramJsNames.join(",")}){let ${callerCtx.out}='';`,
 	);
 	hoistScopeVars(node.body, callerCtx);
 	emitNodes(node.body, callerCtx);
 	syncCounter(ctx, callerCtx);
-	ctx.parts.push(`return ${callerCtx.out};}finally{__caller=__own;}};`);
+	ctx.parts.push(`return ${callerCtx.out};};`);
 	const calleeJs = emitExpr(node.calleeExpr, ctx);
 	ctx.parts.push(
 		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}${emitValue(resVar, ctx)}}`,
@@ -574,7 +593,7 @@ export function compileJinjaAstToAot(
 	helpers: CodegenHelpers,
 ): ((ctx: Record<string, unknown>, held: HeldOutput) => string) | null {
 	const ctx: EmitCtx = {
-		parts: ['"use strict";let __out="";let __caller=undefined;'],
+		parts: ['"use strict";let __out="";let __caller=undefined;let __last;'],
 		live: [],
 		out: "__out",
 		caught: false,
@@ -587,7 +606,8 @@ export function compileJinjaAstToAot(
 	try {
 		hoistScopeVars(ast, ctx);
 		emitNodes(ast, ctx);
-	} catch {
+	} catch (error) {
+		if (error instanceof JinjaTemplateError) throw error;
 		return null;
 	}
 	ctx.parts.push("return __out;");

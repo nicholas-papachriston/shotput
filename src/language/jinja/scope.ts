@@ -14,6 +14,8 @@ const JS_KEYWORDS = new Set([
 	"null",
 	"undefined",
 	"in",
+	"__isTruthy",
+	"__last",
 	"__applyFilter",
 	"__applyTest",
 	"__namespace",

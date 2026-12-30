@@ -164,6 +164,266 @@
 				"__label": "l",
 				"__out": "o"
 			}
+		},
+		{
+			"name": "not_empty_list",
+			"template": "{% if not empty %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_empty_list_in_loop",
+			"template": "{% for i in xs %}{% if not empty %}{{ i }}{% endif %}{% endfor %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_before_in",
+			"template": "{% if not n in xs %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_before_comparison",
+			"template": "{% if not n < 9 %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_before_comparison_true",
+			"template": "{% if not n > 9 %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_twice",
+			"template": "{% if not not empty %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_with_and_or",
+			"template": "{% if vip and not empty or n > 9 %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_in_brackets",
+			"template": "{% if (not empty) and vip %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_before_filter",
+			"template": "{% if not empty | length %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_before_test",
+			"template": "{% if not n is defined %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_of_a_missing_name_in_brackets",
+			"template": "{% if (not missing) and vip %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_in_output",
+			"template": "{{ (not empty) and 'y' }}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_in_set",
+			"template": "{% set q = not empty %}{% if q %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_in_macro_default",
+			"template": "{% macro m(a=not empty) %}{% if a %}y{% else %}n{% endif %}{% endmacro %}{{ m() }}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_in_namespace",
+			"template": "{% set ns = namespace(a=not empty) %}{% if ns.a %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "not_in_loop_filter",
+			"template": "{% for i in xs if not empty %}{{ i }}{% endfor %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "or_with_empty_list",
+			"template": "{{ empty or 'd' }}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "and_with_empty_list",
+			"template": "{% if empty and vip %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "or_in_brackets",
+			"template": "{{ (empty or 'd') | upper }}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "or_and_comparison",
+			"template": "{% if n > 9 or n < 9 %}y{% else %}n{% endif %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "filter_in_brackets",
+			"template": "{{ n + (xs | length) }}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "logic_words_in_a_string",
+			"template": "{{ 'a and b or not c' }}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "loop_in_macro",
+			"template": "{% for i in xs %}{% macro m() %}{{ loop.index }}{% endmacro %}{{ m() }}{% endfor %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "loop_in_macro_default",
+			"template": "{% for i in xs %}{% macro m(a=loop.index) %}{{ a }}{% endmacro %}{{ m() }}{% endfor %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "caller_only_for_the_called_macro",
+			"template": "{% macro i() %}[{% if caller %}C{% endif %}]{% endmacro %}{% macro o() %}{{ i() }}{{ caller() }}{{ i() }}{% endmacro %}{% call o() %}x{% endcall %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
+		},
+		{
+			"name": "loop_depth_of_nested_loops",
+			"template": "{% for i in xs %}{% for j in xs %}{{ loop.depth }}{{ loop.depth0 }}{% endfor %}{{ loop.depth }}{% endfor %}",
+			"context": {
+				"empty": [],
+				"xs": [1, 2, 3],
+				"n": 5,
+				"vip": true
+			}
 		}
 	]
 }
