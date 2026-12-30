@@ -37,12 +37,12 @@ export function compileShotputTemplate(
 	}
 	parseAllBlocks(template);
 	const engine = (merged.expressionEngine ?? "js") as "js" | "safe";
-	const { segments, shellRefusal } = compileRoot(template, engine);
+	const { segments, refusals } = compileRoot(template, engine);
 	return new ShotputProgram({
 		...merged,
 		template,
 		_compiledRootSegments: segments,
-		_compiledShellRefusal: shellRefusal,
+		_compiledRefusals: refusals,
 	} as Partial<ConfigWithCompiled>);
 }
 

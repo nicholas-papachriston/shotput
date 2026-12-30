@@ -64,7 +64,7 @@ export class ShotputBuilder extends ShotputBase<ShotputBuilder> {
 	}
 
 	/**
-	 * Stream segments with literalMap (same as this.build().streamSegments()).
+	 * Stream segments (same as this.build().streamSegments()).
 	 */
 	streamSegments(): Promise<ShotputSegmentStreamOutput> {
 		return this.build().streamSegments();

@@ -1,12 +1,11 @@
 import type { ShotputConfig } from "../config";
 import { evaluateRules } from "../language/shotput/rules";
 import { substituteVariables } from "../language/shotput/variables";
-import { continueShellRun } from "../shellReferences";
+import { continueRun, restoreText, templateText } from "../heldText";
 import type { ResultMetadataEntry, TemplateType } from "../types";
-import {
-	inclusionBasePathFor,
-	interpolationPattern,
-} from "./interpolationApply";
+import { inclusionBasePathFor } from "./interpolationApply";
+
+const firstPlaceholderPattern = /\{\{([^}]+)\}\}/;
 
 export type InterpolationMetaEntry = ResultMetadataEntry;
 
@@ -19,7 +18,7 @@ export function createEffectiveConfig(
 		...config,
 		context: { ...(config.context ?? {}), ...mergeContext },
 	};
-	continueShellRun(config, effective);
+	continueRun(config, effective);
 	return effective;
 }
 
@@ -67,15 +66,17 @@ export function mapInterpolationMetadata(
 
 export function resolveNestedInclusionBase(
 	processedTemplate: string,
+	config: ShotputConfig,
 	currentMetadata: InterpolationMetaEntry[],
 	basePath: string,
 ): string {
-	const moreMatches = processedTemplate.match(interpolationPattern);
-	if (!moreMatches || currentMetadata.length !== 1) return basePath;
+	if (currentMetadata.length !== 1) return basePath;
+	const first = templateText(config, processedTemplate).match(
+		firstPlaceholderPattern,
+	);
+	if (first === null) return basePath;
 
-	const firstFull = moreMatches[0];
-	const innerPath =
-		typeof firstFull === "string" ? firstFull.slice(2, -2).trim() : "";
+	const innerPath = restoreText(config, first[0].slice(2, -2)).trim();
 	const pathIsFileRelative =
 		innerPath.startsWith("./") ||
 		innerPath.startsWith("../") ||

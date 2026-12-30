@@ -1,7 +1,16 @@
 import { join } from "node:path";
+import {
+	continueRun,
+	heldMatch,
+	holdValue,
+	recordTemplate,
+	restoreText,
+} from "./heldText";
+import { evaluateRules } from "./language/shotput/rules";
+import { substituteVariables } from "./language/shotput/variables";
+import { hasNestedPlaceholder, placeholderPath } from "./placeholders";
 import { getLogger } from "./logger";
 import { validatePath } from "./security";
-import { recordShell, restoreShell } from "./shellReferences";
 import type { SourcePlugin } from "./sources/plugins";
 import { parseYaml } from "./yaml";
 
@@ -26,17 +35,22 @@ export interface ParsedCommandInvocation {
 }
 
 /**
- * Parse "command:name key=val key2=val2" into name and params.
+ * Parse "command:name key=val key2=val2" into name and params. The path can hold
+ * marks for inserted values. `restore` puts them back after the split, so a
+ * value is one name, key or value, whatever is in it.
  */
 export const parseCommandInvocation = (
-	rawPath: string,
+	path: string,
+	restore: (text: string) => string = (text) => text,
 ): ParsedCommandInvocation => {
-	if (!rawPath.startsWith(COMMAND_PREFIX)) {
-		throw new Error(`Invalid command path: ${rawPath}`);
+	if (!restore(path).startsWith(COMMAND_PREFIX)) {
+		throw new Error(`Invalid command path: ${restore(path)}`);
 	}
-	const rest = rawPath.slice(COMMAND_PREFIX.length).trim();
+	const hasPrefix = path.startsWith(COMMAND_PREFIX);
+	const rest = hasPrefix ? path.slice(COMMAND_PREFIX.length).trim() : path;
 	const firstSpace = rest.indexOf(" ");
-	const name = firstSpace === -1 ? rest : rest.slice(0, firstSpace);
+	const first = restore(firstSpace === -1 ? rest : rest.slice(0, firstSpace));
+	const name = hasPrefix ? first : first.slice(COMMAND_PREFIX.length);
 	const params: Record<string, string> = {};
 	if (firstSpace !== -1) {
 		const paramStr = rest.slice(firstSpace + 1);
@@ -47,7 +61,7 @@ export const parseCommandInvocation = (
 			if (eq > 0) {
 				const key = part.slice(0, eq);
 				const value = part.slice(eq + 1).replace(/^["']|["']$/g, "");
-				params[key] = value;
+				params[restore(key)] = restore(value);
 			}
 		}
 	}
@@ -131,7 +145,11 @@ export const createCommandPlugin = (): SourcePlugin => ({
 		const { rawPath, config, remainingLength } = ctx;
 		const commandsDir = config.commandsDir ?? "./commands";
 
-		const { name, params: providedParams } = parseCommandInvocation(rawPath);
+		const match = heldMatch(ctx);
+		const { name, params: providedParams } = parseCommandInvocation(
+			match === undefined ? rawPath : placeholderPath(match),
+			(text) => restoreText(config, text),
+		);
 
 		const base = config.allowedBasePaths?.[0] ?? process.cwd();
 		const commandPath = join(base, commandsDir, `${name}.md`);
@@ -151,9 +169,16 @@ export const createCommandPlugin = (): SourcePlugin => ({
 			const d = spec.default;
 			defaults[key] = d != null ? String(d) : "";
 		}
-		const params: Record<string, string> = { ...defaults, ...providedParams };
+		const params: Record<string, string> = { ...providedParams };
+		for (const [key, text] of Object.entries(defaults)) {
+			if (Object.hasOwn(params, key)) continue;
+			params[key] = restoreText(config, substituteVariables(text, config));
+		}
 
-		let substituted = recordShell(config, body);
+		// Its own parameters are visible only inside this command.
+		const scope = { ...config, params: { ...config.params, ...params } };
+		continueRun(config, scope);
+		let substituted = evaluateRules(recordTemplate(config, body), scope);
 		const paramKeys = Object.keys(params);
 		if (paramKeys.length > 0) {
 			const keyAlternation = paramKeys.map(escapeRegex).join("|");
@@ -161,14 +186,20 @@ export const createCommandPlugin = (): SourcePlugin => ({
 				`\\{\\{\\s*\\$(${keyAlternation})\\s*\\}\\}`,
 				"g",
 			);
+			const whole = hasNestedPlaceholder(substituted);
+			// A default is a text of the command file, not a value.
 			substituted = substituted.replace(
 				placeholderPattern,
-				(_match: string, key: string) => params[key] ?? "",
+				(_match: string, key: string) =>
+					Object.hasOwn(providedParams, key)
+						? holdValue(config, providedParams[key] ?? "", whole)
+						: (defaults[key] ?? ""),
 			);
 		}
+		substituted = substituteVariables(substituted, scope);
 
 		const usedLength = Math.min(
-			restoreShell(config, substituted).length,
+			restoreText(config, substituted).length,
 			remainingLength,
 		);
 		log.info(

@@ -69,7 +69,7 @@ export function isShellEnabled(config: ShotputConfig): boolean {
 
 const shellPlugin = (): SourcePlugin => ({
 	name: "shell",
-	canContainTemplates: true,
+	canContainTemplates: false,
 	matches: (rawPath: string) => rawPath.startsWith(SHELL_PREFIX),
 
 	async resolve(ctx) {

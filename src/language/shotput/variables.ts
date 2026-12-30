@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "../../config";
+import { insertValues } from "../../heldText";
 
 const CACHE_CAP = 20_000;
 
@@ -175,7 +176,7 @@ export function substituteVariables(
 	content: string,
 	config: ShotputConfig,
 ): string {
-	return content.replace(VARIABLE_PLACEHOLDER, (_, inner: string) =>
-		getVariableValue(inner, config),
+	return insertValues(config, content, VARIABLE_PLACEHOLDER, (path) =>
+		getVariableValue(path, config),
 	);
 }

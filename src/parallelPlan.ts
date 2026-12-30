@@ -3,7 +3,7 @@ import { FORMAT_PATH_PREFIX_REGEX } from "./format";
 import { getLogger } from "./logger";
 import { resolveTemplatePath } from "./pathResolve";
 import { placeholderPath, scanPlaceholders } from "./placeholders";
-import { findShellReferences, isOutsideShellText } from "./shellReferences";
+import { findReferences, isOutsideLiveText, restoreText } from "./heldText";
 import { findTemplateType } from "./template";
 import { TemplateType } from "./types";
 
@@ -20,6 +20,8 @@ export interface TemplateTask {
 	estimatedLength?: number;
 	priority: number;
 	isCycle?: boolean;
+	/** It stands inside another placeholder, so its text is a part of a path. */
+	isNested?: boolean;
 	needsCompression?: boolean;
 	compressionBudget?: number;
 }
@@ -49,29 +51,39 @@ interface PlannedMatch {
 	match: string;
 	index: number;
 	/** The placeholder as written in the template, when `match` refers to it */
-	shell?: string;
+	live?: string;
+	isNested?: boolean;
 }
 
 function findMatches(content: string, config: ShotputConfig): PlannedMatch[] {
 	const matches: PlannedMatch[] = scanPlaceholders(content).spans.map(
 		({ start, end }) => ({ match: content.slice(start, end), index: start }),
 	);
-	const references = findShellReferences(config, content);
+	const references = findReferences(config, content);
 	if (references.length === 0) return matches;
+	let last = 0;
+	let isNested = false;
 	for (const { start, end, placeholder } of references) {
+		const before = content.slice(last, start);
+		const open = before.lastIndexOf("{{");
+		isNested =
+			!before.includes("}", Math.max(open, 0)) && (isNested || open !== -1);
 		matches.push({
 			match: content.slice(start, end),
 			index: start,
-			shell: placeholder,
+			live: placeholder,
+			isNested,
 		});
+		last = end;
 	}
 	return matches.sort((a, b) => a.index - b.index);
 }
 
-function shellTask(
+/** The path is not read further: its source is known from the template. */
+function liveTask(
+	{ match, index: matchIndex, isNested }: PlannedMatch,
 	path: string,
-	match: string,
-	matchIndex: number,
+	basePath: string,
 	originalIndex: number,
 	expandingPaths: Set<string> | undefined,
 ): TemplateTask {
@@ -82,9 +94,11 @@ function shellTask(
 		path,
 		match,
 		matchIndex,
+		basePath,
 		originalIndex,
 		priority: calculatePriority(type, originalIndex),
 		isCycle,
+		isNested,
 	};
 }
 
@@ -106,14 +120,16 @@ export async function planTemplates(
 	const tasks: TemplateTask[] = [];
 
 	for (let i = 0; i < matchesWithIndex.length; i++) {
-		const { match, index: matchIndex, shell } = matchesWithIndex[i];
-		const rawPath = placeholderPath(shell ?? match);
+		const { match, index: matchIndex, live } = matchesWithIndex[i];
+		const rawPath = restoreText(config, placeholderPath(live ?? match));
 
-		if (shell !== undefined) {
-			tasks.push(shellTask(rawPath, match, matchIndex, i, expandingPaths));
+		if (live !== undefined) {
+			tasks.push(
+				liveTask(matchesWithIndex[i], rawPath, basePath, i, expandingPaths),
+			);
 			continue;
 		}
-		if (isOutsideShellText(config, rawPath)) continue;
+		if (isOutsideLiveText(config, rawPath)) continue;
 
 		const formatMatch = rawPath.match(FORMAT_PATH_PREFIX_REGEX);
 

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { isAbsolute, resolve } from "node:path";
 import type { ShotputConfig } from "../config";
 
-const SQLITE_PREFIX = "sqlite://";
+export const SQLITE_PREFIX = "sqlite://";
 const QUERY_PART = "/query:";
 
 export interface SqliteParsed {

@@ -1,5 +1,6 @@
 import type { ShotputConfig } from "../../config";
 import { compileLoopBody, renderSegments } from "./compiledLoop";
+import { hasNestedPlaceholder } from "../../placeholders";
 import { ELSE_MARKER, type ParsedBlock, parseAllBlocks } from "./ruleBlocks";
 import {
 	type RuleContext,
@@ -41,6 +42,7 @@ export function evaluateRules(
 	content: string,
 	config: ShotputConfig,
 	preParsedBlocks?: ParsedBlock[] | null,
+	whole = hasNestedPlaceholder(content),
 ): string {
 	if (preParsedBlocks === undefined || preParsedBlocks === null) {
 		if (!content.includes("{{#")) return content;
@@ -76,7 +78,7 @@ export function evaluateRules(
 			const chosen = evaluateCondition(block.expr, ctx, engine)
 				? consequent
 				: alternate;
-			const evaluatedChosen = evaluateRules(chosen, config, undefined);
+			const evaluatedChosen = evaluateRules(chosen, config, undefined, whole);
 			segments.push(evaluatedChosen);
 		} else {
 			const arr = getArrayFromExpr(block.expr, ctx);
@@ -98,6 +100,7 @@ export function evaluateRules(
 			const compiledBody = compileLoopBody(blockContent, {
 				engine,
 				preParsedBlocks: blockContentBlocks,
+				whole,
 			});
 			try {
 				for (let i = 0; i < arr.length; i++) {

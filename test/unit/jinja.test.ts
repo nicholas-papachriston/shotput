@@ -37,9 +37,15 @@ describe("jinja2 template syntax", () => {
 			.templateSyntax("jinja2")
 			.allowedBasePaths([process.cwd()])
 			.templateDir(process.cwd())
-			.template("{{ includePath }}")
-			.context({ includePath: "{{test/fixtures/test.txt}}" })
+			.template(
+				"{{ text }} {% raw %}{{{% endraw %}{{ path }}{% raw %}}}{% endraw %}",
+			)
+			.context({
+				text: "{{test/fixtures/test.txt}}",
+				path: "test/fixtures/test.txt",
+			})
 			.run();
+		expect(out.content).toStartWith("{{test/fixtures/test.txt}} filename:");
 		expect(out.content).toContain("Hello World");
 	});
 

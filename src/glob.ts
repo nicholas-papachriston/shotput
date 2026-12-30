@@ -10,7 +10,7 @@ import {
 	preferOkfDocument,
 } from "./okf";
 import { SecurityError, validatePath } from "./security";
-import { recordShell } from "./shellReferences";
+import { recordTemplate } from "./heldText";
 
 const log = getLogger("glob");
 const WILDCARD_CHARS = /[*?\[\]]/;
@@ -69,7 +69,7 @@ export const handleGlob = async (
 					);
 				}
 
-				const content = recordShell(
+				const content = recordTemplate(
 					config,
 					processed.content,
 					fileHeader.length,
@@ -128,7 +128,9 @@ export const handleGlob = async (
 					);
 				}
 
-				chunks.push(recordShell(config, processed.content, fileHeader.length));
+				chunks.push(
+					recordTemplate(config, processed.content, fileHeader.length),
+				);
 				currentRemaining = processed.remainingLength;
 				if (preferred.okf) {
 					okfDocuments.push({
@@ -159,7 +161,7 @@ export const handleGlob = async (
 		} else {
 			log.error(`Error processing glob pattern ${path}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message: `[Error processing glob ${path}]`,
 		});
 	}

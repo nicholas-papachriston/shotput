@@ -114,7 +114,7 @@ export const handleDirectory = async (
 		};
 	} catch (error) {
 		log.error(`Failed to process directory ${path}: ${error}`);
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message: `[Error processing directory ${path}]`,
 		});
 	}

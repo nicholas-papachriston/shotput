@@ -3,7 +3,7 @@ import type { ShotputConfig } from "../config";
 import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "../hooks";
 import { evaluateRules } from "../language/shotput/rules";
 import { scanPlaceholders } from "../placeholders";
-import { hasShellReference } from "../shellReferences";
+import { hasReference } from "../heldText";
 import type { OkfDocumentRef, OkfFrontmatter } from "../okf";
 import { TemplateType } from "../types";
 
@@ -11,12 +11,12 @@ export const interpolationPattern = /\{\{([^}]+)\}\}/g;
 
 const EMPTY_PLACEHOLDER = "{{}}";
 
-/** True when the text still has a placeholder or a shell reference to resolve. */
+/** True when the text still has a placeholder or a reference to resolve. */
 export function hasPlaceholder(
 	content: string,
 	config: ShotputConfig,
 ): boolean {
-	if (hasShellReference(config, content)) return true;
+	if (hasReference(config, content)) return true;
 	return scanPlaceholders(content).spans.some(
 		({ start, end }) => end - start > EMPTY_PLACEHOLDER.length,
 	);

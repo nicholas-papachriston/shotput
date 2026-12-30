@@ -2,11 +2,12 @@ import type { ShotputConfig } from "../config";
 import { getLogger } from "../logger";
 import { ParallelProcessor } from "../parallelProcessor";
 import {
-	hasShellRun,
-	recordShell,
-	restoreShell,
-	startShellRun,
-} from "../shellReferences";
+	hasRun,
+	recordTemplate,
+	outputText,
+	restoreText,
+	startRun,
+} from "../heldText";
 import { clearStatCache } from "../template";
 import { getCountFnAsync } from "../tokens";
 import type { ResultMetadataEntry, ShotputOutput } from "../types";
@@ -37,7 +38,7 @@ export function markHandled(promise: Promise<unknown>): void {
 }
 
 /**
- * The engine starts the shell run and records the template itself, before rules
+ * The engine starts the run and records the template itself, before rules
  * and values. Other callers pass text that nothing has been inserted into yet.
  */
 function recordRootText(
@@ -45,16 +46,15 @@ function recordRootText(
 	config: ShotputConfig,
 	depth: number,
 ): string {
-	if (depth !== 0 || hasShellRun(config)) return content;
-	startShellRun(config);
-	return recordShell(config, content);
+	if (depth !== 0 || hasRun(config)) return content;
+	startRun(config);
+	return recordTemplate(config, content);
 }
 
 /**
  * Interpolation that yields segments in document order as each placeholder is resolved.
  * Uses ParallelProcessor (parallel flow with ordered drain). maxConcurrency=1 uses same flow via semaphore.
  * For "more matches" recursion emits the nested result as one segment.
- * Literal substitution is not applied to the stream; literalMap/literalMapPromise exposed for client-side substituteLiterals.
  * When rulesAlreadyEvaluated is true and depth is 0, skips evaluateRules (avoids redundant call when content comes from runStreamingInternal).
  * When contentFullyEvaluated is true and depth is 0, skips both evaluateRules and substituteVariables (e.g. compiled template path).
  */
@@ -85,12 +85,12 @@ export function interpolationStream(
 		(depth === 0 ? { literals: new Map<string, string>() } : undefined);
 	const configToUse = effectiveConfig;
 
-	const written = (text: string) => restoreShell(config, text);
+	const output = (text: string) => outputText(config, text);
 
 	if (!hasPlaceholder(contentAfterVariables, config)) {
 		const stream = new ReadableStream<string>({
 			start(controller) {
-				controller.enqueue(written(contentAfterVariables));
+				controller.enqueue(output(contentAfterVariables));
 				controller.close();
 			},
 		});
@@ -143,7 +143,6 @@ export function interpolationStream(
 			undefined,
 			expandingPaths,
 			emit,
-			resolvedLiteralBox,
 		);
 		const processedContent = parallelResult.content;
 		const processedTemplate =
@@ -155,7 +154,7 @@ export function interpolationStream(
 						depth,
 					);
 		currentMetadata = mapInterpolationMetadata(parallelResult.metadata);
-		const writtenTemplate = written(processedTemplate);
+		const writtenTemplate = restoreText(config, processedTemplate);
 		const usedLength = configToUse.tokenizer
 			? await getCountFnAsync(configToUse)(writtenTemplate)
 			: writtenTemplate.length;
@@ -180,7 +179,8 @@ export function interpolationStream(
 					expandingPaths.add(p);
 				}
 				const inclusionBase = resolveNestedInclusionBase(
-					writtenTemplate,
+					processedTemplate,
+					config,
 					currentMetadata,
 					basePath,
 				);
@@ -194,7 +194,7 @@ export function interpolationStream(
 						expandingPaths,
 						resolvedLiteralBox,
 					);
-					controller.enqueue(written(nested.processedTemplate));
+					controller.enqueue(output(nested.processedTemplate));
 					currentMetadata = [
 						...currentMetadata,
 						...(nested.resultMetadata ?? []),
@@ -205,15 +205,18 @@ export function interpolationStream(
 						expandingPaths.delete(p);
 					}
 				}
+			} else if (processedTemplate !== processedContent) {
+				// Rules and variables of included text are evaluated in the whole.
+				controller.enqueue(output(processedTemplate));
 			} else {
 				for (const segment of bufferedSegments) {
-					controller.enqueue(written(segment));
+					controller.enqueue(output(segment));
 				}
-				controller.enqueue(written(pendingSuffix));
+				controller.enqueue(output(pendingSuffix));
 			}
 		} else {
 			for (const segment of bufferedSegments) {
-				controller.enqueue(written(segment));
+				controller.enqueue(output(segment));
 			}
 		}
 

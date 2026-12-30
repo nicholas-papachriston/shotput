@@ -14,7 +14,7 @@
 | Regex | {{\regex\/g}} | File paths matching regex |
 | HTTP | {{https://example.com/data.json}} | Respects allowedDomains |
 | S3 | {{s3://bucket/path}} | Credentials from env or .s3AccessKeyId()/.s3SecretAccessKey() |
-| SQLite | {{sqlite://path/db.sqlite/query:SELECT * FROM t}} | Requires .sqlite() on builder; path relative to templateDir |
+| SQLite | {{sqlite://path/db.sqlite/query:SELECT * FROM t}} | Requires .sqlite() on builder; path relative to templateDir; no value in the query |
 | Redis | {{redis:///get:key}}, {{redis://host:port/get:key}}, {{redis:///keys:*}} | Requires .redis(url) on builder; empty host uses configured URL |
 | Skill | {{skill:name}} or {{skill:name:full}} | Local or {{skill:github:org/repo}} |
 | Function | {{TemplateType.Function:/path/fn.js}} | allowFunctions required |
@@ -108,6 +108,10 @@ Diff:
 
 - **Expression engine**: `.expressionEngine("safe")` restricts to ==, !=, &&, || and context/params/env paths; `"js"` (default) allows full JavaScript.
 
+- **Values are text**: placeholders inside a context value, a web page, database rows or function output are not read. Template text belongs in files or in the root template.
+
+- **Block tags**: `{{#if '{{context.x}}' == 'a'}}` fails the run. Name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter.
+
 - **Shell placeholders**: only shell placeholders written in the template run. `{{shell:echo {{context.x}}}}` fails the run. Run the command in host code and pass its output as a context value.
 
 - **Path security**: `allowedBasePaths` must include `templateDir` for relative paths to resolve. SQLite paths are also validated against `allowedBasePaths`.
@@ -116,9 +120,9 @@ Diff:
 
 - **Section blocks**: Require `.outputMode("sectioned")` or `.outputMode("messages")` to parse. With `"flat"` (default), section markers pass through as literal text.
 
-- **Command params**: Use {{$param}} in command templates for frontmatter parameter substitution; params flow into context.params for rules.
+- **Command params**: Use {{$param}} in command templates for frontmatter parameter substitution; rules in the same command file see them as `params.param`.
 
-- **SQLite**: Requires `.sqlite()` on the builder. Paths must be within `allowedBasePaths`; databases are opened read-only.
+- **SQLite**: Requires `.sqlite()` on the builder. Paths must be within `allowedBasePaths`; databases are opened read-only. A value in the placeholder fails the run: read those rows in host code and pass them as context.
 
 - **Redis empty host**: `{{redis:///get:key}}` (triple slash = no host) uses the URL from `.redis(url)`, or falls back to `REDIS_URL` / `VALKEY_URL` env vars. `{{redis://host:port/get:key}}` connects directly, ignoring builder config.
 
