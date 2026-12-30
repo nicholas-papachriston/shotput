@@ -4,7 +4,7 @@ export type {
 	LoopVarKey,
 	Segment,
 } from "./compiledLoop";
-export { compileLoopBody, renderSegments } from "./compiledLoop";
+export { compileLoopBody, compileRoot, renderSegments } from "./compiledLoop";
 export type { RuleContext } from "./rules";
 export { evaluateRules } from "./rules";
 export type { ParsedBlock } from "./ruleBlocks";

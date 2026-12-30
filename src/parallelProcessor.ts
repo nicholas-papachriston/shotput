@@ -7,6 +7,12 @@ import { getPostResolveSourceHooks, runPostResolveSourceHooks } from "./hooks";
 import { getLogger } from "./logger";
 import { type TemplateTask, planTemplates } from "./parallelPlan";
 import { Semaphore } from "./semaphore";
+import {
+	ShellPlaceholderError,
+	reattachShell,
+	restoreShell,
+	throwIfShellRefused,
+} from "./shellReferences";
 import { getHandler } from "./sources/handlers";
 import { getMatchingPlugin } from "./sources/plugins";
 import { getCountFnAsync } from "./tokens";
@@ -111,6 +117,7 @@ export class ParallelProcessor {
 		try {
 			return await operation();
 		} catch (error) {
+			if (error instanceof ShellPlaceholderError) throw error;
 			if (attempt >= this.retryConfig.maxRetries) {
 				log.error(`Failed after ${attempt} retries for ${taskPath}: ${error}`);
 				throw error;
@@ -160,6 +167,7 @@ export class ParallelProcessor {
 		}
 
 		const operation = async () => {
+			throwIfShellRefused(this.config);
 			const handler = getHandler(task.type);
 			const result = await handler(
 				this.config,
@@ -169,6 +177,7 @@ export class ParallelProcessor {
 				remainingLength,
 				task.basePath ?? process.cwd(),
 			);
+			throwIfShellRefused(this.config);
 			const operationResults = result.operationResults;
 			const combinedRemainingCount = result.combinedRemainingCount;
 
@@ -177,16 +186,21 @@ export class ParallelProcessor {
 			if (task.needsCompression && this.config.compressor) {
 				const budget = task.compressionBudget ?? 0;
 				const unit = this.config.tokenizer ? "tokens" : "chars";
-				replacement = await Promise.resolve(
-					this.config.compressor(replacement, { maxBudget: budget, unit }),
+				const compressed = await Promise.resolve(
+					this.config.compressor(restoreShell(this.config, replacement), {
+						maxBudget: budget,
+						unit,
+					}),
 				);
+				replacement = reattachShell(this.config, replacement, compressed);
 			}
 
 			const isError =
 				replacement.startsWith("[Error") ||
 				replacement.startsWith("[Security Error");
 
-			const len = await lengthOf(replacement);
+			const written = restoreShell(this.config, replacement);
+			const len = await lengthOf(written);
 
 			return {
 				task,
@@ -201,8 +215,8 @@ export class ParallelProcessor {
 					length: len,
 					truncated: combinedRemainingCount === 0,
 					processingTime: Date.now() - startTime,
-					content: replacement,
-					error: isError ? replacement : undefined,
+					content: written,
+					error: isError ? written : undefined,
 					okf: result.okf,
 					okfDocuments: result.okfDocuments,
 				},
@@ -212,6 +226,7 @@ export class ParallelProcessor {
 		try {
 			return await this.retryWithBackoff(operation, task.path);
 		} catch (error) {
+			if (error instanceof ShellPlaceholderError) throw error;
 			return {
 				task,
 				processed: null,
@@ -248,7 +263,7 @@ export class ParallelProcessor {
 			const sourceResult = {
 				type: templateResult.type,
 				path: templateResult.path,
-				content: replacement,
+				content: restoreShell(this.config, replacement),
 				remainingLength: maxLength - processed.length,
 				metadata: templateResult,
 			};
@@ -256,7 +271,7 @@ export class ParallelProcessor {
 				sourceResult,
 				postSourceHooks,
 			);
-			replacement = afterHook.content;
+			replacement = reattachShell(this.config, replacement, afterHook.content);
 		}
 		return replacement;
 	}
@@ -411,6 +426,7 @@ export class ParallelProcessor {
 		});
 
 		const settledResults = await Promise.allSettled(processingPromises);
+		throwIfShellRefused(this.config);
 		const settled = this.settleTaskOutcomes(settledResults, selectedTasks);
 		if (settled.hasError) hasError = true;
 

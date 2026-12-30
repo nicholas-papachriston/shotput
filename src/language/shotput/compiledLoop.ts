@@ -5,6 +5,11 @@ import {
 	evaluateCondition,
 	getArrayFromExpr,
 } from "./ruleConditions";
+import {
+	ShellReferences,
+	shellReference,
+	splitShellPlaceholders,
+} from "../../shellReferences";
 import { getVariableValue } from "./variables";
 
 export type LoopVarKey =
@@ -17,6 +22,8 @@ export type LoopVarKey =
 
 export type Segment =
 	| { kind: "literal"; value: string }
+	/** A shell placeholder as written in the template */
+	| { kind: "shell"; value: string }
 	| { kind: "loopVar"; key: LoopVarKey }
 	| { kind: "variable"; path: string }
 	| {
@@ -145,6 +152,73 @@ export function compileLoopBody(
 	return segments;
 }
 
+function separateShellSegments(
+	segments: Segment[],
+	references: ShellReferences,
+): Segment[] {
+	return segments.flatMap((segment): Segment[] => {
+		switch (segment.kind) {
+			case "literal":
+				return references
+					.split(segment.value)
+					.map(({ kind, value }) =>
+						kind === "shell" ? { kind, value } : { kind: "literal", value },
+					);
+			case "conditional":
+				return [
+					{
+						...segment,
+						consequent: separateShellSegments(segment.consequent, references),
+						alternate: separateShellSegments(segment.alternate, references),
+					},
+				];
+			case "each":
+				return [
+					{ ...segment, body: separateShellSegments(segment.body, references) },
+				];
+			case "shell":
+			case "loopVar":
+			case "variable":
+				return [segment];
+			default: {
+				const unknown: never = segment;
+				return unknown;
+			}
+		}
+	});
+}
+
+export interface CompiledRoot {
+	segments: Segment[];
+	/** Why this template must not run while shell is allowed */
+	shellRefusal?: string;
+}
+
+/**
+ * Compile a whole template. Its shell placeholders become segments of their
+ * own, so each run makes its references from them.
+ */
+export function compileRoot(
+	template: string,
+	engine: "js" | "safe",
+): CompiledRoot {
+	const references = new ShellReferences();
+	const { pieces, refusal } = splitShellPlaceholders(template);
+	if (refusal !== undefined) {
+		return {
+			segments: compileLoopBody(template, { engine }),
+			shellRefusal: refusal,
+		};
+	}
+	const marked = pieces
+		.map(({ kind, value }) =>
+			kind === "shell" ? references.add(value) : value,
+		)
+		.join("");
+	const segments = compileLoopBody(marked, { engine });
+	return { segments: separateShellSegments(segments, references) };
+}
+
 export interface LoopState {
 	item: unknown;
 	index: number;
@@ -243,6 +317,8 @@ export function renderSegments(
 	for (const seg of segments) {
 		if (seg.kind === "literal") {
 			parts.push(seg.value);
+		} else if (seg.kind === "shell") {
+			parts.push(shellReference(config, seg.value));
 		} else if (seg.kind === "loopVar") {
 			parts.push(
 				loopState !== undefined ? resolveLoopVar(seg.key, loopState) : "",

@@ -5,6 +5,7 @@ import { processContent } from "./content";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
 import { SecurityError, validatePath, validateSkillSource } from "./security";
+import { recordShell } from "./shellReferences";
 import { parseYaml } from "./yaml";
 
 const log = getLogger("skill");
@@ -93,11 +94,14 @@ const loadLocalSkill = async (
 	const parsed = parseSkillMd(content);
 
 	// Format the skill content
-	let formattedSkill = `## Skill: ${parsed.frontmatter.name}
+	let formattedSkill = recordShell(
+		config,
+		`## Skill: ${parsed.frontmatter.name}
 
 **Description:** ${parsed.frontmatter.description}
 
-${parsed.instructions}`;
+${parsed.instructions}`,
+	);
 
 	// Optionally include reference files
 	if (includeReferences) {
@@ -115,7 +119,7 @@ ${parsed.instructions}`;
 			})) {
 				const refPath = join(refDirValidated, refFile);
 				const refContent = await Bun.file(refPath).text();
-				referenceContent += `\n\n### Reference: ${refFile}\n\n${refContent}`;
+				referenceContent += `\n\n### Reference: ${refFile}\n\n${recordShell(config, refContent)}`;
 			}
 
 			if (referenceContent) {

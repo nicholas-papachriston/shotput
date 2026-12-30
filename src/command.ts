@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { getLogger } from "./logger";
 import { validatePath } from "./security";
+import { recordShell, restoreShell } from "./shellReferences";
 import type { SourcePlugin } from "./sources/plugins";
 import { parseYaml } from "./yaml";
 
@@ -152,7 +153,7 @@ export const createCommandPlugin = (): SourcePlugin => ({
 		}
 		const params: Record<string, string> = { ...defaults, ...providedParams };
 
-		let substituted = body;
+		let substituted = recordShell(config, body);
 		const paramKeys = Object.keys(params);
 		if (paramKeys.length > 0) {
 			const keyAlternation = paramKeys.map(escapeRegex).join("|");
@@ -166,7 +167,10 @@ export const createCommandPlugin = (): SourcePlugin => ({
 			);
 		}
 
-		const usedLength = Math.min(substituted.length, remainingLength);
+		const usedLength = Math.min(
+			restoreShell(config, substituted).length,
+			remainingLength,
+		);
 		log.info(
 			`Resolved command [${name}] with ${Object.keys(params).length} params`,
 		);

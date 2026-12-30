@@ -13,7 +13,8 @@ export class HookAbortError extends Error {
 
 /**
  * Runs before rules and interpolation. Receives raw template string.
- * Return modified template. Use for pre-processing (e.g. variable injection).
+ * Return modified template. Use for pre-processing. The returned text counts as
+ * the template, so do not put outside text into it; pass that as context.
  */
 export type PreResolveHook = (template: string) => Promise<string> | string;
 

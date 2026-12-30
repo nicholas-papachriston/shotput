@@ -1,14 +1,17 @@
 import type { ShotputConfig } from "../config";
 import { getLogger } from "../logger";
 import { ParallelProcessor } from "../parallelProcessor";
+import {
+	hasShellRun,
+	recordShell,
+	restoreShell,
+	startShellRun,
+} from "../shellReferences";
 import { clearStatCache } from "../template";
 import { getCountFnAsync } from "../tokens";
 import type { ResultMetadataEntry, ShotputOutput } from "../types";
 import { interpolation } from "./interpolation";
-import {
-	getInterpolationMatchesWithIndices,
-	interpolationPattern,
-} from "./interpolationApply";
+import { hasPlaceholder } from "./interpolationApply";
 import {
 	createEffectiveConfig,
 	evaluateInterpolationContent,
@@ -23,6 +26,28 @@ export interface InterpolationStreamResult {
 	metadata: Promise<ShotputOutput["metadata"]>;
 	literalMap?: Map<string, string>;
 	literalMapPromise?: Promise<Map<string, string> | undefined>;
+}
+
+/**
+ * The stream itself reports a failure. A caller that reads only the stream must
+ * not get an unhandled rejection from the metadata as well.
+ */
+export function markHandled(promise: Promise<unknown>): void {
+	promise.catch(() => undefined);
+}
+
+/**
+ * The engine starts the shell run and records the template itself, before rules
+ * and values. Other callers pass text that nothing has been inserted into yet.
+ */
+function recordRootText(
+	content: string,
+	config: ShotputConfig,
+	depth: number,
+): string {
+	if (depth !== 0 || hasShellRun(config)) return content;
+	startShellRun(config);
+	return recordShell(config, content);
 }
 
 /**
@@ -50,23 +75,22 @@ export function interpolationStream(
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
 	const contentAfterVariables = evaluateInterpolationContent(
-		content,
+		recordRootText(content, config, depth),
 		effectiveConfig,
 		depth,
 		{ rulesAlreadyEvaluated, contentFullyEvaluated },
-	);
-	const matchEntries = getInterpolationMatchesWithIndices(
-		contentAfterVariables,
 	);
 	const resolvedLiteralBox =
 		literalBox ??
 		(depth === 0 ? { literals: new Map<string, string>() } : undefined);
 	const configToUse = effectiveConfig;
 
-	if (matchEntries.length === 0) {
+	const written = (text: string) => restoreShell(config, text);
+
+	if (!hasPlaceholder(contentAfterVariables, config)) {
 		const stream = new ReadableStream<string>({
 			start(controller) {
-				controller.enqueue(contentAfterVariables);
+				controller.enqueue(written(contentAfterVariables));
 				controller.close();
 			},
 		});
@@ -90,6 +114,7 @@ export function interpolationStream(
 			rejectMetadata = reject;
 		},
 	);
+	markHandled(metadataPromise);
 	let resolveLiteralMap!: (m: Map<string, string> | undefined) => void;
 	const literalMapPromise = new Promise<Map<string, string> | undefined>(
 		(resolve) => {
@@ -130,9 +155,10 @@ export function interpolationStream(
 						depth,
 					);
 		currentMetadata = mapInterpolationMetadata(parallelResult.metadata);
+		const writtenTemplate = written(processedTemplate);
 		const usedLength = configToUse.tokenizer
-			? await getCountFnAsync(configToUse)(processedTemplate)
-			: processedTemplate.length;
+			? await getCountFnAsync(configToUse)(writtenTemplate)
+			: writtenTemplate.length;
 		finalRemainingLength = Math.max(
 			0,
 			configToUse.maxPromptLength - usedLength,
@@ -144,7 +170,7 @@ export function interpolationStream(
 
 		if (parallelResult.pendingSuffix !== undefined) {
 			const pendingSuffix = parallelResult.pendingSuffix;
-			const moreMatches = processedTemplate.match(interpolationPattern);
+			const moreMatches = hasPlaceholder(processedTemplate, config);
 			if (moreMatches && depth < maxDepth && finalRemainingLength > 0) {
 				log.info(
 					`More matches at depth ${depth}, emitting nested result as one segment`,
@@ -154,7 +180,7 @@ export function interpolationStream(
 					expandingPaths.add(p);
 				}
 				const inclusionBase = resolveNestedInclusionBase(
-					processedTemplate,
+					writtenTemplate,
 					currentMetadata,
 					basePath,
 				);
@@ -168,7 +194,7 @@ export function interpolationStream(
 						expandingPaths,
 						resolvedLiteralBox,
 					);
-					controller.enqueue(nested.processedTemplate);
+					controller.enqueue(written(nested.processedTemplate));
 					currentMetadata = [
 						...currentMetadata,
 						...(nested.resultMetadata ?? []),
@@ -181,13 +207,13 @@ export function interpolationStream(
 				}
 			} else {
 				for (const segment of bufferedSegments) {
-					controller.enqueue(segment);
+					controller.enqueue(written(segment));
 				}
-				controller.enqueue(pendingSuffix);
+				controller.enqueue(written(pendingSuffix));
 			}
 		} else {
 			for (const segment of bufferedSegments) {
-				controller.enqueue(segment);
+				controller.enqueue(written(segment));
 			}
 		}
 

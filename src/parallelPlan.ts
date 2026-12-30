@@ -2,6 +2,8 @@ import type { ShotputConfig } from "./config";
 import { FORMAT_PATH_PREFIX_REGEX } from "./format";
 import { getLogger } from "./logger";
 import { resolveTemplatePath } from "./pathResolve";
+import { placeholderPath, scanPlaceholders } from "./placeholders";
+import { findShellReferences, isOutsideShellText } from "./shellReferences";
 import { findTemplateType } from "./template";
 import { TemplateType } from "./types";
 
@@ -43,6 +45,49 @@ export function calculatePriority(type: TemplateType, index: number): number {
 	return (typePriority[type] ?? 100) + index * 0.01;
 }
 
+interface PlannedMatch {
+	match: string;
+	index: number;
+	/** The placeholder as written in the template, when `match` refers to it */
+	shell?: string;
+}
+
+function findMatches(content: string, config: ShotputConfig): PlannedMatch[] {
+	const matches: PlannedMatch[] = scanPlaceholders(content).spans.map(
+		({ start, end }) => ({ match: content.slice(start, end), index: start }),
+	);
+	const references = findShellReferences(config, content);
+	if (references.length === 0) return matches;
+	for (const { start, end, placeholder } of references) {
+		matches.push({
+			match: content.slice(start, end),
+			index: start,
+			shell: placeholder,
+		});
+	}
+	return matches.sort((a, b) => a.index - b.index);
+}
+
+function shellTask(
+	path: string,
+	match: string,
+	matchIndex: number,
+	originalIndex: number,
+	expandingPaths: Set<string> | undefined,
+): TemplateTask {
+	const isCycle = expandingPaths?.has(path) === true;
+	const type = isCycle ? TemplateType.File : TemplateType.Custom;
+	return {
+		type,
+		path,
+		match,
+		matchIndex,
+		originalIndex,
+		priority: calculatePriority(type, originalIndex),
+		isCycle,
+	};
+}
+
 /**
  * Parse template content to extract all template patterns in document order.
  */
@@ -52,28 +97,7 @@ export async function planTemplates(
 	config: ShotputConfig,
 	expandingPaths?: Set<string>,
 ): Promise<TemplateTask[]> {
-	const matchesWithIndex: { match: string; index: number }[] = [];
-	let pos = 0;
-	while (pos < content.length) {
-		const open = content.indexOf("{{", pos);
-		if (open === -1) break;
-		let searchFrom = open + 2;
-		let matched = false;
-		while (searchFrom < content.length) {
-			const close = content.indexOf("}}", searchFrom);
-			if (close === -1) break;
-			const inner = content.slice(open + 2, close);
-			if (!inner.includes("}")) {
-				const match = content.slice(open, close + 2);
-				matchesWithIndex.push({ match, index: open });
-				pos = close + 2;
-				matched = true;
-				break;
-			}
-			searchFrom = close + 1;
-		}
-		if (!matched) pos = open + 1;
-	}
+	const matchesWithIndex = findMatches(content, config);
 
 	if (matchesWithIndex.length === 0) {
 		return [];
@@ -82,8 +106,15 @@ export async function planTemplates(
 	const tasks: TemplateTask[] = [];
 
 	for (let i = 0; i < matchesWithIndex.length; i++) {
-		const { match, index: matchIndex } = matchesWithIndex[i];
-		const rawPath = match.slice(2, -2).trim();
+		const { match, index: matchIndex, shell } = matchesWithIndex[i];
+		const rawPath = placeholderPath(shell ?? match);
+
+		if (shell !== undefined) {
+			tasks.push(shellTask(rawPath, match, matchIndex, i, expandingPaths));
+			continue;
+		}
+		if (isOutsideShellText(config, rawPath)) continue;
+
 		const formatMatch = rawPath.match(FORMAT_PATH_PREFIX_REGEX);
 
 		if (formatMatch) {

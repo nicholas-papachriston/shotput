@@ -2,8 +2,24 @@ import { dirname } from "node:path";
 import { type ShotputConfig, createConfig } from "../../config";
 import { getLogger } from "../../logger";
 import { validateRealPath } from "../../security";
+import {
+	hasShellRun,
+	refuseShell,
+	shellInMacroMessage,
+	shellReference,
+	splitShellPlaceholders,
+} from "../../shellReferences";
 
-export type CompiledJinjaRenderer = (ctx: Record<string, unknown>) => string;
+/** Turns a shell placeholder of the template into what the output holds for it. */
+type ShellOutput = (placeholder: string) => string;
+
+export interface CompiledJinjaRenderer {
+	(ctx: Record<string, unknown>, shell?: ShellOutput): string;
+	/** Why this template must not run while shell is allowed */
+	shellRefusal?: string;
+}
+
+const asWritten: ShellOutput = (placeholder) => placeholder;
 
 const COMPILED_CACHE_CAP = 256;
 const compiledTemplateCache = new Map<string, CompiledTemplate>();
@@ -16,6 +32,7 @@ const log = getLogger("jinja");
 
 type Node =
 	| { kind: "text"; value: string }
+	| { kind: "shell"; value: string }
 	| { kind: "output"; expr: string }
 	| {
 			kind: "if";
@@ -583,6 +600,7 @@ function parseAssignments(expr: string): Array<{ name: string; expr: string }> {
 
 type TemplateToken =
 	| { type: "text"; value: string }
+	| { type: "shell"; value: string }
 	| { type: "output"; expr: string }
 	| { type: "statement"; tag: string; payload: string };
 
@@ -701,6 +719,65 @@ function lexTemplate(template: string): TemplateToken[] {
 	return tokens;
 }
 
+/** Raw blocks and comments leave neighbouring text tokens: make each run one. */
+function joinTextTokens(tokens: TemplateToken[]): TemplateToken[] {
+	const out: TemplateToken[] = [];
+	let texts: string[] = [];
+	const flush = (): void => {
+		if (texts.length > 0) out.push({ type: "text", value: texts.join("") });
+		texts = [];
+	};
+	for (const token of tokens) {
+		if (token.type === "text") {
+			texts.push(token.value);
+			continue;
+		}
+		flush();
+		out.push(token);
+	}
+	flush();
+	return out;
+}
+
+/**
+ * Split the text tokens at the shell placeholders of the template. Only text
+ * counts: what an expression or a tag puts between two texts is not part of the
+ * template, so a shell placeholder cannot reach across it.
+ */
+function separateShellTokens(lexed: TemplateToken[]): {
+	tokens: TemplateToken[];
+	refusal?: string;
+} {
+	const tokens = joinTextTokens(lexed);
+	const out: TemplateToken[] = [];
+	let refusal: string | undefined;
+	let macro: string | undefined;
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i];
+		if (token === undefined) continue;
+		if (token.type !== "text") {
+			if (token.type === "statement") {
+				if (token.tag === "macro") {
+					macro = parseMacroSignature(token.payload).name;
+				} else if (token.tag === "endmacro") {
+					macro = undefined;
+				}
+			}
+			out.push(token);
+			continue;
+		}
+		const scan = splitShellPlaceholders(token.value, i + 1 < tokens.length);
+		refusal ??= scan.refusal;
+		for (const { kind, value } of scan.pieces) {
+			if (kind === "shell" && macro !== undefined) {
+				refusal ??= shellInMacroMessage(macro);
+			}
+			out.push({ type: kind, value });
+		}
+	}
+	return refusal === undefined ? { tokens: out } : { tokens, refusal };
+}
+
 class Parser {
 	private readonly tokens: TemplateToken[];
 	private index = 0;
@@ -722,8 +799,8 @@ class Parser {
 		while (this.index < this.tokens.length) {
 			const token = this.tokens[this.index];
 			if (token === undefined) break;
-			if (token.type === "text") {
-				nodes.push({ kind: "text", value: token.value });
+			if (token.type === "text" || token.type === "shell") {
+				nodes.push({ kind: token.type, value: token.value });
 				this.index++;
 				continue;
 			}
@@ -861,15 +938,36 @@ function parseMacroSignature(payload: string): {
 	return { name, args: args.map((arg) => arg.trim()).filter(Boolean) };
 }
 
+function loopScope(
+	scope: ExprScope,
+	targets: string[],
+	item: unknown,
+): ExprScope {
+	const child = Object.create(scope) as ExprScope;
+	if (targets.length <= 1) {
+		const key = targets[0];
+		if (key !== undefined) child[key] = item;
+		return child;
+	}
+	const tuple = Array.isArray(item) ? item : [item];
+	for (const [idx, key] of targets.entries()) child[key] = tuple[idx];
+	return child;
+}
+
 function renderNodes(
 	nodes: Node[],
 	scope: ExprScope,
 	getExpr: (expr: string) => CompiledExpr,
+	shell: ShellOutput,
 ): string {
 	let out = "";
 	for (const node of nodes) {
 		if (node.kind === "text") {
 			out += node.value;
+			continue;
+		}
+		if (node.kind === "shell") {
+			out += shell(node.value);
 			continue;
 		}
 		if (node.kind === "output") {
@@ -886,7 +984,7 @@ function renderNodes(
 			for (const assignment of node.assignments) {
 				child[assignment.name] = getExpr(assignment.expr)(child);
 			}
-			out += renderNodes(node.body, child, getExpr);
+			out += renderNodes(node.body, child, getExpr, shell);
 			continue;
 		}
 		if (node.kind === "macro") {
@@ -895,7 +993,7 @@ function renderNodes(
 				for (const [idx, argName] of node.args.entries()) {
 					child[argName] = args[idx];
 				}
-				return renderNodes(node.body, child, getExpr);
+				return renderNodes(node.body, child, getExpr, shell);
 			};
 			continue;
 		}
@@ -903,34 +1001,25 @@ function renderNodes(
 			let rendered = false;
 			for (const branch of node.branches) {
 				if (isTruthy(getExpr(branch.cond)(scope))) {
-					out += renderNodes(branch.body, Object.create(scope), getExpr);
+					out += renderNodes(branch.body, Object.create(scope), getExpr, shell);
 					rendered = true;
 					break;
 				}
 			}
 			if (!rendered) {
-				out += renderNodes(node.elseBody, Object.create(scope), getExpr);
+				out += renderNodes(node.elseBody, Object.create(scope), getExpr, shell);
 			}
 			continue;
 		}
 		if (node.kind === "for") {
 			const iterable = toArray(getExpr(node.iterableExpr)(scope));
 			if (iterable.length === 0) {
-				out += renderNodes(node.elseBody, Object.create(scope), getExpr);
+				out += renderNodes(node.elseBody, Object.create(scope), getExpr, shell);
 				continue;
 			}
 			for (const item of iterable) {
-				const child = Object.create(scope) as ExprScope;
-				if (node.targets.length <= 1) {
-					const key = node.targets[0];
-					if (key !== undefined) child[key] = item;
-				} else {
-					const tuple = Array.isArray(item) ? item : [item];
-					for (const [idx, key] of node.targets.entries()) {
-						child[key] = tuple[idx];
-					}
-				}
-				out += renderNodes(node.body, child, getExpr);
+				const child = loopScope(scope, node.targets, item);
+				out += renderNodes(node.body, child, getExpr, shell);
 			}
 		}
 	}
@@ -979,16 +1068,14 @@ function aotExpr(expr: string): string {
 	return toJsExpr(trimmed);
 }
 
-function emitNodes(nodes: Node[], parts: string[]): void {
+/** `shells` collects the shell placeholders; the code names them by number. */
+function emitNodes(nodes: Node[], parts: string[], shells: string[]): void {
 	for (let ni = 0; ni < nodes.length; ni++) {
 		const node = nodes[ni];
 		if (node.kind === "text") {
-			let merged = node.value;
-			while (ni + 1 < nodes.length && nodes[ni + 1].kind === "text") {
-				ni++;
-				merged += (nodes[ni] as { kind: "text"; value: string }).value;
-			}
-			parts.push(`__out+=${JSON.stringify(merged)};`);
+			parts.push(`__out+=${JSON.stringify(node.value)};`);
+		} else if (node.kind === "shell") {
+			parts.push(`__out+=__shell(${shells.push(node.value) - 1});`);
 		} else if (node.kind === "output") {
 			const v = aotUniqueVar();
 			parts.push(
@@ -1004,12 +1091,12 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 						? `if(__isTruthy(${aotExpr(branch.cond)})){`
 						: `else if(__isTruthy(${aotExpr(branch.cond)})){`,
 				);
-				emitNodes(branch.body, parts);
+				emitNodes(branch.body, parts, shells);
 				parts.push("}");
 			}
 			if (node.elseBody.length > 0) {
 				parts.push("else{");
-				emitNodes(node.elseBody, parts);
+				emitNodes(node.elseBody, parts, shells);
 				parts.push("}");
 			}
 		} else if (node.kind === "for") {
@@ -1018,7 +1105,7 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			parts.push(`{const ${iterVar}=__toArray(${aotExpr(node.iterableExpr)});`);
 			if (node.elseBody.length > 0) {
 				parts.push(`if(${iterVar}.length===0){`);
-				emitNodes(node.elseBody, parts);
+				emitNodes(node.elseBody, parts, shells);
 				parts.push("}else{");
 			}
 			parts.push(
@@ -1041,7 +1128,7 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			parts.push(
 				`var loop={index0:${idxVar},index:${idxVar}+1,first:${idxVar}===0,last:${idxVar}===${iterVar}.length-1,length:${iterVar}.length};`,
 			);
-			emitNodes(node.body, parts);
+			emitNodes(node.body, parts, shells);
 			parts.push("}");
 			if (node.elseBody.length > 0) {
 				parts.push("}");
@@ -1052,13 +1139,13 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 			for (const assignment of node.assignments) {
 				parts.push(`var ${assignment.name}=(${aotExpr(assignment.expr)});`);
 			}
-			emitNodes(node.body, parts);
+			emitNodes(node.body, parts, shells);
 			parts.push("}");
 		} else if (node.kind === "macro") {
 			parts.push(
 				`var ${node.name}=function(${node.args.join(",")}){var __out='';`,
 			);
-			emitNodes(node.body, parts);
+			emitNodes(node.body, parts, shells);
 			parts.push("return __out;};");
 		}
 	}
@@ -1067,8 +1154,9 @@ function emitNodes(nodes: Node[], parts: string[]): void {
 function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 	aotVarCounter = 0;
 	const parts: string[] = ["var __out='';"];
+	const shells: string[] = [];
 	try {
-		emitNodes(ast, parts);
+		emitNodes(ast, parts, shells);
 	} catch (error) {
 		log.warn(
 			`Failed to compile Jinja AOT nodes: ${error instanceof Error ? error.message : String(error)}`,
@@ -1083,6 +1171,7 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 			"__toArray",
 			"__applyFilter",
 			"__applyTest",
+			"__shell",
 			"scope",
 			`with(scope){${code}}`,
 		) as (
@@ -1090,12 +1179,14 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 			ta: typeof toArray,
 			af: typeof applyFilter,
 			at: typeof applyTest,
+			sh: (index: number) => string,
 			s: ExprScope,
 		) => string;
-		return (ctx) => {
+		return (ctx, shell = asWritten) => {
 			const scope = Object.create(null) as ExprScope;
 			for (const k in ctx) scope[k] = ctx[k];
-			return fn(isTruthy, toArray, applyFilter, applyTest, scope);
+			const shellAt = (index: number) => shell(shells[index] ?? "");
+			return fn(isTruthy, toArray, applyFilter, applyTest, shellAt, scope);
 		};
 	} catch (error) {
 		log.warn(
@@ -1106,11 +1197,12 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 }
 
 function compileTemplate(template: string): CompiledTemplate {
-	const tokens = lexTemplate(template);
+	const { tokens, refusal } = separateShellTokens(lexTemplate(template));
 	const ast = new Parser(tokens).parse();
 
 	const aotRender = compileToAot(ast);
 	if (aotRender !== null) {
+		aotRender.shellRefusal = refusal;
 		return { ast, render: aotRender };
 	}
 
@@ -1129,11 +1221,12 @@ function compileTemplate(template: string): CompiledTemplate {
 		globalCompiledExprCache.set(expr, compiled);
 		return compiled;
 	};
-	const render: CompiledJinjaRenderer = (ctx) => {
+	const render: CompiledJinjaRenderer = (ctx, shell = asWritten) => {
 		const scope = Object.create(null) as ExprScope;
 		for (const [k, v] of Object.entries(ctx)) scope[k] = v;
-		return renderNodes(ast, scope, getExpr);
+		return renderNodes(ast, scope, getExpr, shell);
 	};
+	render.shellRefusal = refusal;
 	return { ast, render };
 }
 
@@ -1151,18 +1244,58 @@ export function buildJinjaContext(
 	};
 }
 
+/** Stands for an include tag while the text around it is checked. */
+const INCLUDE_MARK = "\u001einclude\u001e";
+
+/**
+ * An include tag inside a shell placeholder would insert a file into it. An
+ * included file must not leave one open either.
+ */
+function refuseIncludeInShell(
+	config: ShotputConfig,
+	template: string,
+	included: boolean,
+): void {
+	if (!hasShellRun(config)) return;
+	const marked = template.replace(INCLUDE_TAG_RE, INCLUDE_MARK);
+	const tokens = joinTextTokens(lexTemplate(marked));
+	for (const [index, token] of tokens.entries()) {
+		if (token.type !== "text") continue;
+		const parts = token.value.split(INCLUDE_MARK);
+		const endsFile = included && index === tokens.length - 1;
+		for (const part of endsFile ? parts : parts.slice(0, -1)) {
+			const { refusal } = splitShellPlaceholders(part, true);
+			if (refusal !== undefined) refuseShell(config, refusal);
+		}
+	}
+}
+
+/** Render with the references of this run in place of the shell placeholders. */
+export function renderJinja(
+	renderer: CompiledJinjaRenderer,
+	config: ShotputConfig,
+): string {
+	const ctx = buildJinjaContext(config);
+	if (!hasShellRun(config)) return renderer(ctx);
+	if (renderer.shellRefusal !== undefined) {
+		refuseShell(config, renderer.shellRefusal);
+	}
+	return renderer(ctx, (placeholder) => shellReference(config, placeholder));
+}
+
 export async function resolveTemplateIncludes(
 	template: string,
 	templateDir: string,
 	depth = 0,
 	config?: ShotputConfig,
 ): Promise<string> {
+	const activeConfig =
+		config ?? createConfig({ allowedBasePaths: [templateDir] });
+	refuseIncludeInShell(activeConfig, template, depth > 0);
+
 	if (depth >= MAX_INCLUDE_DEPTH || !template.includes("include")) {
 		return template;
 	}
-
-	const activeConfig =
-		config ?? createConfig({ allowedBasePaths: [templateDir] });
 
 	const matches: Array<{ index: number; length: number; path: string }> = [];
 	const re = new RegExp(INCLUDE_TAG_RE.source, "g");
@@ -1221,9 +1354,8 @@ export async function renderJinjaTemplate(
 	config: ShotputConfig,
 	precompiled?: CompiledJinjaRenderer,
 ): Promise<string> {
-	const ctx = buildJinjaContext(config);
 	if (precompiled !== undefined) {
-		return precompiled(ctx);
+		return renderJinja(precompiled, config);
 	}
 	const resolvedTemplate = await resolveTemplateIncludes(
 		template,
@@ -1231,5 +1363,5 @@ export async function renderJinjaTemplate(
 		0,
 		config,
 	);
-	return getCompiledJinjaRenderer(resolvedTemplate)(ctx);
+	return renderJinja(getCompiledJinjaRenderer(resolvedTemplate), config);
 }

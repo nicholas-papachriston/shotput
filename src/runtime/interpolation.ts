@@ -5,13 +5,11 @@
 import type { ShotputConfig } from "../config";
 import { getLogger } from "../logger";
 import { ParallelProcessor } from "../parallelProcessor";
+import { recordShell, restoreShell, startShellRun } from "../shellReferences";
 import { clearStatCache } from "../template";
 import { getCountFnAsync } from "../tokens";
 import type { ResultMetadataEntry } from "../types";
-import {
-	getInterpolationMatchesWithIndices,
-	interpolationPattern,
-} from "./interpolationApply";
+import { hasPlaceholder } from "./interpolationApply";
 import {
 	createEffectiveConfig,
 	evaluateInterpolationContent,
@@ -59,26 +57,30 @@ export interface InterpolationResults {
 
 type LiteralBox = { literals: Map<string, string> };
 
-function applyRootLiterals(
+function finishRootText(
 	text: string,
+	config: ShotputConfig,
 	depth: number,
 	literalBox: LiteralBox | undefined,
 ): string {
 	if (depth !== 0) return text;
-	if (literalBox === undefined) return text;
-	if (literalBox.literals.size === 0) return text;
-	return substituteLiterals(text, literalBox.literals);
+	const written = restoreShell(config, text);
+	if (literalBox === undefined) return written;
+	if (literalBox.literals.size === 0) return written;
+	return substituteLiterals(written, literalBox.literals);
 }
 
 function emptyMatchResult(
 	contentAfterVariables: string,
+	config: ShotputConfig,
 	remainingLength: number,
 	depth: number,
 	literalBox: LiteralBox | undefined,
 ): InterpolationResults {
 	return {
-		processedTemplate: applyRootLiterals(
+		processedTemplate: finishRootText(
 			contentAfterVariables,
+			config,
 			depth,
 			literalBox,
 		),
@@ -112,7 +114,7 @@ async function interpolateNested(
 		expandingPaths.add(entry.path);
 	}
 	const inclusionBase = resolveNestedInclusionBase(
-		processedTemplate,
+		restoreShell(config, processedTemplate),
 		currentMetadata,
 		basePath,
 	);
@@ -127,8 +129,9 @@ async function interpolateNested(
 			resolvedLiteralBox,
 		);
 		return {
-			processedTemplate: applyRootLiterals(
+			processedTemplate: finishRootText(
 				nestedResults.processedTemplate,
+				config,
 				depth,
 				resolvedLiteralBox,
 			),
@@ -157,21 +160,20 @@ export const interpolation = async (
 ): Promise<InterpolationResults> => {
 	if (depth === 0) {
 		clearStatCache();
+		startShellRun(config);
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
 	const contentAfterVariables = evaluateInterpolationContent(
-		content,
+		depth === 0 ? recordShell(config, content) : content,
 		effectiveConfig,
 		depth,
 	);
-	const matchEntries = getInterpolationMatchesWithIndices(
-		contentAfterVariables,
-	);
 	const resolvedLiteralBox = resolveLiteralBox(literalBox, depth);
 
-	if (matchEntries.length === 0) {
+	if (!hasPlaceholder(contentAfterVariables, config)) {
 		return emptyMatchResult(
 			contentAfterVariables,
+			config,
 			remainingLength,
 			depth,
 			resolvedLiteralBox,
@@ -202,15 +204,17 @@ export const interpolation = async (
 			: evaluateInterpolationContent(processedContent, effectiveConfig, depth);
 	const currentMetadata = mapInterpolationMetadata(metadata);
 
+	const written = restoreShell(config, processedTemplate);
 	const usedLength = config.tokenizer
-		? await getCountFnAsync(config)(processedTemplate)
-		: processedTemplate.length;
+		? await getCountFnAsync(config)(written)
+		: written.length;
 	const finalRemainingLength = Math.max(0, config.maxPromptLength - usedLength);
 
 	if (processedTemplate === contentAfterVariables) {
 		return {
-			processedTemplate: applyRootLiterals(
+			processedTemplate: finishRootText(
 				processedTemplate.trim(),
+				config,
 				depth,
 				resolvedLiteralBox,
 			),
@@ -219,7 +223,7 @@ export const interpolation = async (
 		};
 	}
 
-	const moreMatches = processedTemplate.match(interpolationPattern);
+	const moreMatches = hasPlaceholder(processedTemplate, config);
 	if (moreMatches && depth < maxDepth && finalRemainingLength > 0) {
 		return interpolateNested(
 			processedTemplate,
@@ -234,8 +238,9 @@ export const interpolation = async (
 	}
 
 	return {
-		processedTemplate: applyRootLiterals(
+		processedTemplate: finishRootText(
 			processedTemplate.trim(),
+			config,
 			depth,
 			resolvedLiteralBox,
 		),
