@@ -146,8 +146,8 @@ ln -s /etc/passwd ./data/passwd
 Always restrict HTTP access to specific domains:
 
 ```typescript
-// BAD: Allows any domain
-shotput().allowHttp(true).allowedDomains([])  // Empty = all allowed
+// BAD: Allows every public host
+shotput().allowHttp(true).allowedDomains([])  // Empty = all public hosts
 
 // GOOD: Explicit allowlist
 shotput()
@@ -197,7 +197,7 @@ shotput()
 - A redirect is a new request with the same checks. At most five are followed. A login in the URL and other headers do not go to another origin.
 - `httpTimeout` is one limit for the look-up, all redirects and the page.
 
-To use an internal page, read it in your own code and pass it as a context value.
+To use an internal page, read it in your own code and pass it as a context value. The same goes for a page on `localhost` during development.
 
 **With a proxy** (`HTTP_PROXY`, `HTTPS_PROXY`), the host is still looked up on this machine, and the proxy gets the address in place of the name. `NO_PROXY` is compared with the address too.
 
@@ -291,7 +291,23 @@ Placeholders, blocks and section markers in them appear in the output as they ar
 
 The text of a Jinja2 `macro`, block `set`, `filter` or `call` is a value as well, also where you write it yourself: with `{% set p %}{% raw %}{{./notes.md}}{% endraw %}{% endset %}`, the output of `{{ p }}` is the text `{{./notes.md}}` and not the file. Write such a placeholder outside these blocks.
 
-**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, and a value that is the whole path can also name a function file when functions are allowed. Allow only the values that you expect. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, so allow only the values that you expect. A link inside an allowed folder is followed, also to a file outside it. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+
+**The kind and the target come from the template or the settings.** A value only chooses something inside the target:
+
+| Placeholder | A value can be |
+|-------------|----------------|
+| Whole placeholder, `{{{{context.x}}}}` | A local path or a web address |
+| File, folder, pattern, `yaml:`, `jinja:` and other formats | Any part of the path |
+| Web address | The whole host or address, or anything after the first slash |
+| `s3://bucket/` | Anything after the bucket and its slash |
+| `skill:github:owner/repo/` | Anything after the repository and its slash |
+| `command:`, `subagent:`, `skill:` | The name; the file must be in `commandsDir`, a subagent folder or `skillsDir` |
+| `command:name key=` | A name or value of a parameter |
+| Custom source | Anything after the kind, such as `my:`. The source must check the value itself |
+| `TemplateType.Function:`, `redis://`, `sqlite://`, `shell:` | Nothing |
+
+A value in another place fails the run, whatever the value is. A name that leads out of its folder gives an error text.
 
 **A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. A value also cannot be a part of a host that the template begins to write: `{{https://api.example.com{{context.x}}}}` fails the run. It can stand after the first slash, or be the whole host or address; `allowedDomains` then says which hosts it can name. In a path, use `encodeURIComponent` on the value in your own code, because `..` or `?` in it can lead to another page of that host. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
 
@@ -456,7 +472,7 @@ shotput()
 **What Shotput enforces:**
 
 - Paths containing `..` or `~` are rejected immediately.
-- The resolved absolute path must start with one of the `allowedBasePaths` entries.
+- The resolved absolute path must be one of the `allowedBasePaths` entries or lie below it.
 - Databases are opened with `{ readonly: true }` -- no writes are possible.
 - The query is written out in full in the template. A value in it fails the run; see [Values and Data](#values-and-data).
 
@@ -610,7 +626,7 @@ const base = shotput()
       ? ["api.example.com"]
       : env === "staging"
         ? ["api.staging.example.com"]
-        : []  // development: all domains allowed
+        : []  // development: all public hosts
   )
   .httpTimeout(env === "production" ? 5000 : 30000)
   .maxPromptLength(env === "production" ? 50000 : 100000)

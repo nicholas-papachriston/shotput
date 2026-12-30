@@ -258,6 +258,8 @@ describe("a value in a web address", () => {
 		for (const [template, x] of [
 			["{{jinja:./host.j2}}", ".other.test/"],
 			["{{{{context.x}}://example.com/}}", "https"],
+			["{{{{context.x}}//example.com/}}", "https:"],
+			["{{{{context.x}}//example.com/}}", "https://other.test/?"],
 			["{{{{context.x}}://example.com/}}", "https://other.test/"],
 		]) {
 			const out = await run(template ?? "", { context: { x } });
