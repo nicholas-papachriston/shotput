@@ -103,7 +103,7 @@ export const handleDirectory = async (
 		// If match is provided, replace it in the original result.
 		// Otherwise (recursive call), return the content directly.
 		const operationResults = match
-			? result.replace(match, directoryContent)
+			? result.replace(match, () => directoryContent)
 			: directoryContent;
 
 		return {

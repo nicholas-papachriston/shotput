@@ -138,7 +138,7 @@ export async function applyReplacement(
 	const doReplace = (content: string, repl: string) =>
 		matchIndices != null
 			? replaceAt(content, matchIndices.start, matchIndices.end, repl)
-			: content.replace(m, repl);
+			: content.replace(m, () => repl);
 	let replacement = handlerResult.replacement;
 	let effectiveHandlerResult = handlerResult;
 	const postSourceHooks = getPostResolveSourceHooks(config);

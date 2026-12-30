@@ -82,8 +82,7 @@ export const handleFileStream = async (
 		const combinedRemaining = Math.max(0, remainingLength - usedLength);
 
 		return {
-			operationResults: result.replace(
-				match,
+			operationResults: result.replace(match, () =>
 				recordTemplate(config, content, fileHeader.length),
 			),
 			combinedRemainingCount: combinedRemaining,

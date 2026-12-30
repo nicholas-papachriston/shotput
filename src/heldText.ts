@@ -11,6 +11,7 @@ import {
 	scanPlaceholders,
 } from "./placeholders";
 import { SecurityError } from "./security";
+import { countSectionTags, findSectionMarkers } from "./sections";
 import { SHELL_PREFIX, isShellEnabled } from "./shell";
 import { createTextMatcher } from "./textMatches";
 
@@ -176,6 +177,10 @@ export function scanTemplate(text: string, follower?: Follower): TemplateScan {
 
 /** Without a brace a text cannot open, close or fill a placeholder. */
 const BRACE = /[{}]/;
+
+function isSameList(a: string[], b: string[]): boolean {
+	return a.length === b.length && a.every((text, i) => text === b[i]);
+}
 
 export type HeldPiece = {
 	kind: "text" | "live" | "value";
@@ -362,6 +367,56 @@ export class HeldText {
 			last = { before: end, after: startAfter + text.length };
 		}
 		addGap({ before: written.length, after: after.length });
+		return out.join("");
+	}
+
+	private insertedTags(before: string): number {
+		return this.split(before).reduce(
+			(sum, { kind, value }) =>
+				kind === "text" ? sum : sum + countSectionTags(value),
+			0,
+		);
+	}
+
+	private writtenMarkers(text: string): string[] {
+		return findSectionMarkers(text).map((marker) => this.restore(marker.text));
+	}
+
+	/** True when `result` still has all sections that `after` shows. */
+	keepsSections(before: string, after: string, result: string): boolean {
+		if (result === before || !this.isIn(before)) return true;
+		const live = this.writtenMarkers(result);
+		if (this.insertedTags(before) === 0) {
+			return isSameList(live, this.writtenMarkers(after));
+		}
+		return (
+			isSameList(live, this.writtenMarkers(before)) &&
+			countSectionTags(after) === countSectionTags(this.restore(before))
+		);
+	}
+
+	/**
+	 * Keep only the section markers of the template; the text between them stays
+	 * text. Undefined when a marker in `after` can come from somewhere else.
+	 */
+	holdBetweenSections(before: string, after: string): string | undefined {
+		const own = findSectionMarkers(before);
+		if (this.insertedTags(before) > 0) {
+			return own.length === 0 ? this.hold(after) : undefined;
+		}
+		const found = findSectionMarkers(after);
+		const isSame = isSameList(
+			own.map(({ text }) => this.restore(text)),
+			found.map(({ text }) => text),
+		);
+		if (!isSame) return undefined;
+		const out: string[] = [];
+		let last = 0;
+		for (const [i, { start, text }] of found.entries()) {
+			out.push(this.hold(after.slice(last, start)), own[i]?.text ?? "");
+			last = start + text.length;
+		}
+		out.push(this.hold(after.slice(last)));
 		return out.join("");
 	}
 
@@ -572,16 +627,31 @@ export function reattachText(
 	config: ShotputConfig,
 	before: string,
 	after: string,
+	changedBy: "postAssembly hook" | "postResolveSource hook" | "compressor",
 ): string {
 	const run = runs.get(config);
 	if (run === undefined) return after;
 	const text = run.held.reattach(before, after);
-	if (text !== undefined) return text;
+	const readsSections =
+		run.holdOutput &&
+		(config.outputMode === "sectioned" || config.outputMode === "messages");
+	if (text !== undefined) {
+		if (!readsSections || run.held.keepsSections(before, after, text)) {
+			return text;
+		}
+	}
 	logOnce(
 		run,
-		"A hook or compressor changed inserted text. Placeholders in the result stay text.",
+		`A ${changedBy} changed inserted text. Placeholders in the result stay text.`,
 	);
-	return run.held.hold(after);
+	if (!readsSections) return run.held.hold(after);
+	const parts = run.held.holdBetweenSections(before, after);
+	if (parts !== undefined) return parts;
+	const error = new PlaceholderError(
+		`A ${changedBy} changed inserted text, and it is not clear which section markers belong to the template. Change the values before the run, or the sections in a preOutput hook.`,
+	);
+	run.refusal ??= error;
+	throw error;
 }
 
 export function hasReference(config: ShotputConfig, text: string): boolean {

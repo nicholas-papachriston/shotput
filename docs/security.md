@@ -268,7 +268,7 @@ Only text that is written in the template is read as template text. The template
 
 Placeholders, blocks and section markers in them appear in the output as they are. Do not keep template text in `context`; put it in a file or in the root template.
 
-**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, so allow only the values that you expect. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, and a value that is the whole path can also name a function file when functions are allowed. Allow only the values that you expect. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
 
 **A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
 
@@ -279,6 +279,8 @@ await shotput().template("{{context.rows}}").context({ rows: JSON.stringify(rows
 ```
 
 **Hooks and compressors** get the real text. When they change it, Shotput finds the inserted texts again by their number and order. If these are not the same as before, the whole result stays text and a warning is logged once. In a text with inserted braces, a placeholder that a hook adds stays text too. Data stays text after any hook.
+
+With `outputMode` "sectioned" or "messages", the sections are still read after such a change when no inserted text has a section marker in it and the change leaves all section markers as they were. In other cases the run fails with an error that names the hook or compressor. Change the values before the run then, or change the sections in a `preOutput` hook.
 
 ## Shell Execution Security
 

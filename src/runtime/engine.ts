@@ -261,7 +261,12 @@ async function runFull(
 					metadata: { duration: Date.now() - startTime, resultMetadata: [] },
 				};
 			}
-			assembled = reattachText(config, assembled, assemblyResult.content);
+			assembled = reattachText(
+				config,
+				assembled,
+				assemblyResult.content,
+				"postAssembly hook",
+			);
 			resultObject = {
 				...resultObject,
 				content: assemblyResult.content,

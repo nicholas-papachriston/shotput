@@ -84,7 +84,7 @@ export const handleFile = async (
 		);
 
 		return {
-			operationResults: result.replace(match, content),
+			operationResults: result.replace(match, () => content),
 			combinedRemainingCount: processed.remainingLength,
 			replacement: content,
 			okf: preferred.okf,

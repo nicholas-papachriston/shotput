@@ -1,6 +1,29 @@
 import type { MessageOutput, Section } from "./types";
 
+const SECTION_OPEN = "{{#section:";
 const SECTION_CLOSE = "{{/section}}";
+const SECTION_MARKER =
+	/\{\{#section:[^\s{}]+(?:\s+[^}]*)?\}\}|\{\{\/section\}\}/g;
+
+export interface SectionMarker {
+	text: string;
+	start: number;
+}
+
+/** The tags that open and close the sections, in their order. */
+export function findSectionMarkers(content: string): SectionMarker[] {
+	return [...content.matchAll(SECTION_MARKER)].map(({ 0: text, index }) => ({
+		text,
+		start: index,
+	}));
+}
+
+/** How often a section tag starts or closes, also when it is not complete. */
+export function countSectionTags(content: string): number {
+	return (
+		content.split(SECTION_OPEN).length + content.split(SECTION_CLOSE).length - 2
+	);
+}
 
 /** The content can hold marks in place of inserted text. */
 export interface HeldContent {
@@ -33,7 +56,7 @@ function findSectionClose(content: string, startIndex: number): number {
 	let depth = 1;
 	let pos = startIndex;
 	while (depth > 0) {
-		const nextOpen = content.indexOf("{{#section:", pos);
+		const nextOpen = content.indexOf(SECTION_OPEN, pos);
 		const nextClose = content.indexOf(SECTION_CLOSE, pos);
 		if (nextClose === -1) return -1;
 		if (nextOpen !== -1 && nextOpen < nextClose) {

@@ -203,7 +203,12 @@ export class ParallelProcessor {
 						unit,
 					}),
 				);
-				replacement = reattachText(this.config, replacement, compressed);
+				replacement = reattachText(
+					this.config,
+					replacement,
+					compressed,
+					"compressor",
+				);
 			}
 
 			if (this.isData(task)) {
@@ -277,7 +282,12 @@ export class ParallelProcessor {
 			);
 			replacement = this.isData(task)
 				? holdData(this.config, afterHook.content, task.isNested)
-				: reattachText(this.config, replacement, afterHook.content);
+				: reattachText(
+						this.config,
+						replacement,
+						afterHook.content,
+						"postResolveSource hook",
+					);
 		}
 		return replacement;
 	}

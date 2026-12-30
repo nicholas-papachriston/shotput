@@ -143,7 +143,7 @@ export const handleFormat = async (
 		const truncated = format === "jinja" ? cut : recordTemplate(config, cut);
 
 		return {
-			operationResults: result.replace(match, truncated),
+			operationResults: result.replace(match, () => truncated),
 			combinedRemainingCount: remainingLength - used,
 			replacement: truncated,
 		};

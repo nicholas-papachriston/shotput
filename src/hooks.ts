@@ -52,7 +52,8 @@ export interface AssemblyContext {
  * Runs after interpolation, before section parsing.
  * Receive AssemblyContext; return modified context or false to abort.
  * Use for global transforms (e.g. PII redaction, LLM-based compression).
- * Changing an inserted value that has braces makes section markers text.
+ * When it changes an inserted value that has braces, the sections are read only if
+ * the section markers are clearly those of the template. If not, the run fails.
  */
 export type PostAssemblyHook = (
 	ctx: AssemblyContext,

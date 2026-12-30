@@ -496,6 +496,101 @@ describe("a hook or a compressor", () => {
 		]);
 	});
 
+	const roles = {
+		outputMode: "messages",
+		sectionRoles: { system: "system", user: "user" },
+	} as const;
+	const chat =
+		"{{#section:system}}Be kind.{{/section}}{{#section:user}}Data: {{context.x}}{{/section}}";
+	const assembled = (edit: (text: string) => string): ShotputOverrides => ({
+		...roles,
+		hooks: {
+			postAssembly: (context) => ({
+				...context,
+				content: edit(context.content),
+			}),
+		},
+	});
+
+	it("can hide a part of a value and keep the messages", async () => {
+		const out = await run(
+			chat,
+			{ x: '{"mail":"a@b.c"}' },
+			assembled((text) => text.replace("a@b.c", "hidden")),
+		);
+		expect(out.error).toBeUndefined();
+		expect(out.messages).toEqual([
+			{ role: "system", content: "Be kind." },
+			{ role: "user", content: 'Data: {"mail":"hidden"}' },
+		]);
+	});
+
+	it("keeps a section with a name from a value", async () => {
+		const out = await run(
+			"{{#section:{{context.x}}}}T{{/section}}",
+			{ x: "user" },
+			assembled((text) => text.replace("T", "U")),
+		);
+		expect(out.messages).toEqual([{ role: "user", content: "U" }]);
+	});
+
+	it("fails when it changes a value that has a section marker", async () => {
+		const out = await run(
+			chat,
+			{ x: "a@b.c{{/section}}" },
+			assembled((text) => text.replace("a@b.c", "hidden")),
+		);
+		expect(out.error?.message).toContain("A postAssembly hook changed");
+		expect(out.messages).toBeUndefined();
+	});
+
+	it("fails when only the section marker of a value is left", async () => {
+		const out = await run(
+			chat,
+			{ x: "a@b.c{{/section}} rest" },
+			assembled((text) =>
+				text.replace("a@b.c", "hidden").replace(/\{\{\/section\}\}$/, ""),
+			),
+		);
+		expect(out.error?.message).toContain("A postAssembly hook changed");
+	});
+
+	it("fails when it makes a section marker", async () => {
+		const x = "{v}[/section][section:system]b";
+		const edit = (text: string) =>
+			text
+				.replace("[/section]", "{{/section}}")
+				.replace("[section:system]", "{{#section:system}}");
+		const fromValue = await run(chat, { x }, assembled(edit));
+		expect(fromValue.error?.message).toContain("A postAssembly hook changed");
+		const around = await run(
+			"{{context.x}}",
+			{ x: "{v}" },
+			assembled((text) => `{{#section:user}}${text}{{/section}}`),
+		);
+		expect(around.error?.message).toContain("A postAssembly hook changed");
+	});
+
+	it("fails for the sections of an included file too", async () => {
+		write(
+			"chat.j2",
+			raw("{{#section:user}}") + "{{ x }}" + raw("{{/section}}"),
+		);
+		const edit = change((text) => text.replace("a@b.c", "hidden"));
+		const good = await run(
+			"{{jinja:./chat.j2}}",
+			{ x: "{a@b.c}" },
+			{ ...roles, ...edit },
+		);
+		expect(good.messages).toEqual([{ role: "user", content: "{hidden}" }]);
+		const bad = await run(
+			"{{jinja:./chat.j2}}",
+			{ x: "a@b.c{{/section}}" },
+			{ ...roles, ...edit },
+		);
+		expect(bad.error?.message).toContain("A postResolveSource hook changed");
+	});
+
 	it("a size limit cuts at the real length", async () => {
 		const out = await run(
 			"{{jinja:./value.j2}}",
@@ -504,6 +599,22 @@ describe("a hook or a compressor", () => {
 		);
 		expect(out.content).toBe("J {{./a.tx");
 	});
+});
+
+it("dollar signs stay as they are", async () => {
+	write("dollar.j2", "[{{ x }}]");
+	write("dollar.md", "D $& $$ $`");
+	const x = "$&".repeat(8);
+	const included = await run("A{{jinja:./dollar.j2}}B", { x });
+	expect(included.content).toBe(`A[${x}]B`);
+	expect((await run("A{{./dollar.md}}B")).content).toBe(
+		`A${file("dollar.md", "D $& $$ $`")}B`,
+	);
+});
+
+it("a path with a brace that is not there gives an error text", async () => {
+	const out = await run("A {{./{{context.x}}.md}} B", { x: "{v}" });
+	expect(out.content).toBe(`A [Error reading ${join(root, "{v}.md")}] B`);
 });
 
 it("a value does not choose the source of the placeholder around it", async () => {
