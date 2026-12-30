@@ -7,6 +7,7 @@ import {
 	isOkfFrontmatter,
 	preferOkfDocument,
 } from "./okf";
+import { hasShellReference, restoreShell } from "./shellReferences";
 import type { SourcePlugin } from "./sources/plugins";
 
 const log = getLogger("custom");
@@ -43,9 +44,17 @@ export const handleCustomSource = async (
 			config.parseOkf === true,
 			path,
 		);
+		// The metadata shows the text as it is written, without references.
+		const written = hasShellReference(config, resolution.content)
+			? preferOkfDocument(
+					restoreShell(config, resolution.content),
+					config.parseOkf === true,
+					path,
+				)
+			: preferred;
 		const metaOkf = resolution.metadata?.["okf"];
 		const okf =
-			preferred.okf ?? (isOkfFrontmatter(metaOkf) ? metaOkf : undefined);
+			written.okf ?? (isOkfFrontmatter(metaOkf) ? metaOkf : undefined);
 		const processed = await processContent(
 			preferred.content,
 			remainingLength,
@@ -59,7 +68,7 @@ export const handleCustomSource = async (
 		}
 
 		return {
-			operationResults: result.replace(match, processed.content),
+			operationResults: result.replace(match, () => processed.content),
 			combinedRemainingCount: processed.remainingLength,
 			replacement: processed.content,
 			mergeContext: resolution.mergeContext,

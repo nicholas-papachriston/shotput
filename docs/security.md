@@ -9,6 +9,7 @@ This document outlines security considerations and best practices when using Sho
 - [File System Security](#file-system-security)
 - [HTTP Security](#http-security)
 - [Function Execution Security](#function-execution-security)
+- [Shell Execution Security](#shell-execution-security)
 - [S3/R2 Security](#s3r2-security)
 - [Database Security](#database-security)
 - [Skills Security](#skills-security)
@@ -255,6 +256,25 @@ Before enabling function execution, consider:
 - Can this be done with template logic?
 - Can this be pre-processed?
 - Can this use a safer data transformation approach?
+
+## Shell Execution Security
+
+Shell execution is disabled by default. With `.allowShell(true)`, only shell placeholders written in the template run.
+
+**What counts as the template:** the root template (after `preResolve` hooks), local files that it includes by path, folder, glob or format prefix, Jinja2 files and includes (in the text outside expressions and tags), and command, subagent and local skill files.
+
+**What stays text:** shell placeholders in context values, HTTP responses, S3 objects, database rows, remote skills, playbooks, the output of functions, custom sources and shell commands, strings in a Jinja2 expression or `{% set %}`, and text that a hook or a compressor adds. The run goes on, and a warning is logged once.
+
+**Write the command out in full.** A shell placeholder that has a variable, a command parameter, a loop item, a file or a Jinja2 expression or tag inside it fails the run, whatever the value is. A shell placeholder inside a Jinja2 macro fails the run too. Run the command in your own code and pass its output as a context value:
+
+```typescript
+// Fails: {{shell:git log --author={{context.author}}}}
+const log = await Bun.$`git log --author=${author}`.text();
+
+await shotput().template("{{context.log}}").context({ log }).run();
+```
+
+**Trust every file under `allowedBasePaths`.** Any local file that a template includes counts as the template. While shell is allowed, keep folders where users can put files outside the allowed paths. A `preResolve` hook must not put outside text into the template.
 
 ## S3/R2 Security
 
@@ -550,6 +570,7 @@ const base = shotput()
 
 - [ ] Review all `allowedBasePaths` -- are they minimal?
 - [ ] Disable `.allowFunctions(false)` unless absolutely necessary
+- [ ] Leave `.allowShell(false)` unless every file under `allowedBasePaths` is trusted
 - [ ] Set `.allowRemoteSkills(false)`
 - [ ] Configure `.allowedDomains()` if HTTP is enabled
 - [ ] Use environment variables for all credentials (S3, Redis)

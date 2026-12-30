@@ -5,12 +5,10 @@
  */
 import type { ShotputConfig } from "./config";
 import { handlerErrorResult } from "./handlerResult";
-import {
-	buildJinjaContext,
-	getCompiledJinjaRenderer,
-} from "./language/jinja/jinja";
+import { renderJinja, getCompiledJinjaRenderer } from "./language/jinja/jinja";
 import { getLogger } from "./logger";
 import { SecurityError, validatePath } from "./security";
+import { cutShellText, recordShell, restoreShell } from "./shellReferences";
 import { parseJsonl } from "./support/jsonl";
 import { parseXml, xmlNodeToString } from "./support/xml";
 import { parseYaml } from "./yaml";
@@ -77,7 +75,7 @@ function expandMd(content: string): string {
 
 function expandJinja(content: string, config: ShotputConfig): string {
 	const renderer = getCompiledJinjaRenderer(content);
-	return renderer(buildJinjaContext(config));
+	return renderJinja(renderer, config);
 }
 
 export const handleFormat = async (
@@ -137,9 +135,12 @@ export const handleFormat = async (
 		) {
 			replacement = `[Truncated ${format} content: ${expanded.length} chars exceeds budget ${remainingLength}]`;
 		}
-		const used = Math.min(replacement.length, remainingLength);
-		const truncated =
-			used < replacement.length ? replacement.slice(0, used) : replacement;
+		const fullLength = restoreShell(config, replacement).length;
+		const used = Math.min(fullLength, remainingLength);
+		const cut =
+			used < fullLength ? cutShellText(config, replacement, used) : replacement;
+		// A Jinja file is recorded before its values are filled in.
+		const truncated = format === "jinja" ? cut : recordShell(config, cut);
 
 		return {
 			operationResults: result.replace(match, truncated),

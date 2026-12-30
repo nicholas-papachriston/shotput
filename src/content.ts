@@ -1,4 +1,5 @@
 import type { ShotputConfig } from "./config";
+import { cutShellText, restoreShell } from "./shellReferences";
 import { getCountFn } from "./tokens";
 import type { FileResult } from "./types";
 
@@ -10,16 +11,17 @@ const CHARS_PER_TOKEN_HEURISTIC = 4;
  * When config.tokenizer is set, remainingLength and length are in tokens; otherwise characters.
  */
 export const processContent = async (
-	content: string,
+	source: string,
 	remainingLength: number,
 	config?: ShotputConfig,
 ): Promise<FileResult> => {
 	const countFn = config ? getCountFn(config) : (t: string) => t.length;
+	const content = config ? restoreShell(config, source) : source;
 	const contentLength = countFn(content);
 
 	if (contentLength <= remainingLength) {
 		return {
-			content,
+			content: source,
 			length: contentLength,
 			truncated: false,
 			remainingLength: remainingLength - contentLength,
@@ -48,11 +50,10 @@ export const processContent = async (
 			high = mid - 1;
 		}
 	}
-	const truncatedContent = content.slice(0, low);
-	const usedLength = countFn(truncatedContent);
+	const usedLength = countFn(content.slice(0, low));
 
 	return {
-		content: truncatedContent,
+		content: config ? cutShellText(config, source, low) : content.slice(0, low),
 		length: usedLength,
 		truncated: true,
 		remainingLength: 0,

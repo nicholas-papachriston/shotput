@@ -2,6 +2,7 @@ import type { ShotputConfig } from "./config";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
 import { SecurityError, validatePath } from "./security";
+import { recordShell } from "./shellReferences";
 import { getCountFn } from "./tokens";
 
 const log = getLogger("fileStream");
@@ -42,7 +43,8 @@ export const handleFileStream = async (
 		const reader = stream.getReader();
 		const decoder = new TextDecoder();
 
-		let content = `filename:${validatedPath}:\n`;
+		const fileHeader = `filename:${validatedPath}:\n`;
+		let content = fileHeader;
 		let currentLength = content.length;
 		let truncated = false;
 
@@ -80,7 +82,10 @@ export const handleFileStream = async (
 		const combinedRemaining = Math.max(0, remainingLength - usedLength);
 
 		return {
-			operationResults: result.replace(match, content),
+			operationResults: result.replace(
+				match,
+				recordShell(config, content, fileHeader.length),
+			),
 			combinedRemainingCount: combinedRemaining,
 		};
 	} catch (error) {

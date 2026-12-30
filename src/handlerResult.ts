@@ -33,7 +33,7 @@ export const handlerErrorResult = (
 		msg = `[Error: ${String(error)}]`;
 	}
 
-	const operationResults = match ? result.replace(match, msg) : msg;
+	const operationResults = match ? result.replace(match, () => msg) : msg;
 
 	return {
 		operationResults,

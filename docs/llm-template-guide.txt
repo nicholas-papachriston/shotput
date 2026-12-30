@@ -18,7 +18,7 @@
 | Redis | {{redis:///get:key}}, {{redis://host:port/get:key}}, {{redis:///keys:*}} | Requires .redis(url) on builder; empty host uses configured URL |
 | Skill | {{skill:name}} or {{skill:name:full}} | Local or {{skill:github:org/repo}} |
 | Function | {{TemplateType.Function:/path/fn.js}} | allowFunctions required |
-| Shell | {{shell:printf "hello"}} | allowShell required |
+| Shell | {{shell:printf "hello"}} | allowShell required; write the command out in full, nothing can be inserted into it |
 | Variable | {{context.x}}, {{params.y}}, {{env.Z}} | Nested paths: {{context.project.name}} |
 | Conditional | {{#if expr}}...{{else}}...{{/if}} | expr: context/params/env paths, ==, !=, &&, \|\| |
 | Loop | {{#each context.list}}...{{/each}} | Inside: {{context.__loop.item}}, {{context.__loop.index}} |
@@ -107,6 +107,8 @@ Diff:
 - **maxNestingDepth**: 3 by default; nested {{file}} inside {{file}} limited.
 
 - **Expression engine**: `.expressionEngine("safe")` restricts to ==, !=, &&, || and context/params/env paths; `"js"` (default) allows full JavaScript.
+
+- **Shell placeholders**: only shell placeholders written in the template run. `{{shell:echo {{context.x}}}}` fails the run. Run the command in host code and pass its output as a context value.
 
 - **Path security**: `allowedBasePaths` must include `templateDir` for relative paths to resolve. SQLite paths are also validated against `allowedBasePaths`.
 

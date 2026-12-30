@@ -10,6 +10,7 @@ import {
 	preferOkfDocument,
 } from "./okf";
 import { SecurityError, validatePath } from "./security";
+import { recordShell } from "./shellReferences";
 
 const log = getLogger("glob");
 const WILDCARD_CHARS = /[*?\[\]]/;
@@ -68,10 +69,16 @@ export const handleGlob = async (
 					);
 				}
 
+				const content = recordShell(
+					config,
+					processed.content,
+					fileHeader.length,
+				);
+
 				return {
-					operationResults: result.replace(match, processed.content),
+					operationResults: result.replace(match, content),
 					combinedRemainingCount: processed.remainingLength,
-					replacement: processed.content,
+					replacement: content,
 					okf: preferred.okf,
 				};
 			}
@@ -121,7 +128,7 @@ export const handleGlob = async (
 					);
 				}
 
-				chunks.push(processed.content);
+				chunks.push(recordShell(config, processed.content, fileHeader.length));
 				currentRemaining = processed.remainingLength;
 				if (preferred.okf) {
 					okfDocuments.push({

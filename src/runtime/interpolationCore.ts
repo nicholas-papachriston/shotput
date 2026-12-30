@@ -1,6 +1,7 @@
 import type { ShotputConfig } from "../config";
 import { evaluateRules } from "../language/shotput/rules";
 import { substituteVariables } from "../language/shotput/variables";
+import { continueShellRun } from "../shellReferences";
 import type { ResultMetadataEntry, TemplateType } from "../types";
 import {
 	inclusionBasePathFor,
@@ -14,10 +15,12 @@ export function createEffectiveConfig(
 	mergeContext?: Record<string, unknown>,
 ): ShotputConfig {
 	if (!mergeContext) return config;
-	return {
+	const effective = {
 		...config,
 		context: { ...(config.context ?? {}), ...mergeContext },
 	};
+	continueShellRun(config, effective);
+	return effective;
 }
 
 export function evaluateInterpolationContent(

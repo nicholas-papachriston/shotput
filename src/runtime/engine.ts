@@ -21,8 +21,17 @@ import {
 	asOkfFrontmatter,
 	parseYamlFrontmatterObject,
 } from "../okf";
-import { interpolationStream } from "../runtime/interpolationStream";
+import {
+	interpolationStream,
+	markHandled,
+} from "../runtime/interpolationStream";
 import { registerBuiltins } from "../sources/registerBuiltins";
+import {
+	hasShellRun,
+	recordShell,
+	refuseShell,
+	startShellRun,
+} from "../shellReferences";
 import { formatMessages, parseOutputSections } from "../support/sections";
 import { consumeStreamToString } from "../support/streamUtils";
 import type {
@@ -35,6 +44,7 @@ const log = getLogger("shotput");
 
 export interface ConfigWithCompiled extends ShotputConfig {
 	_compiledRootSegments?: Segment[];
+	_compiledShellRefusal?: string;
 	_compiledJinjaRenderer?: CompiledJinjaRenderer;
 }
 
@@ -143,9 +153,13 @@ export async function runStreamingInternal(
 		);
 	}
 
+	startShellRun(cfg);
 	const compiledRoot = cfg._compiledRootSegments;
 	const compiledJinjaRenderer = cfg._compiledJinjaRenderer;
 	if (compiledRoot !== undefined) {
+		if (cfg._compiledShellRefusal !== undefined && hasShellRun(cfg)) {
+			refuseShell(cfg, cfg._compiledShellRefusal);
+		}
 		const context = cfg.context ?? {};
 		const env = typeof process !== "undefined" ? process.env : {};
 		const params = cfg.params;
@@ -161,7 +175,7 @@ export async function runStreamingInternal(
 			compiledJinjaRenderer,
 		);
 	} else {
-		templateContent = evaluateRules(templateContent, cfg);
+		templateContent = evaluateRules(recordShell(cfg, templateContent), cfg);
 	}
 
 	const contentFullyEvaluated =
@@ -324,6 +338,7 @@ export async function runShotputStreaming(
 			...m,
 			duration: Date.now() - startTime,
 		}));
+		markHandled(resolvedMetadata);
 		return {
 			stream,
 			metadata: resolvedMetadata,
@@ -361,6 +376,7 @@ export async function runShotputStreamingSegments(
 			...m,
 			duration: Date.now() - startTime,
 		}));
+		markHandled(resolvedMetadata);
 		return {
 			stream,
 			metadata: resolvedMetadata,
