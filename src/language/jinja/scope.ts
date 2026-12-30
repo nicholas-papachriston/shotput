@@ -7,23 +7,16 @@
 
 const BLOCKED_PROPS = new Set(["__proto__", "constructor", "prototype"]);
 
+/** Words of JavaScript, and the helpers that `aotExpr` writes into its code. */
 const JS_KEYWORDS = new Set([
 	"true",
 	"false",
 	"null",
 	"undefined",
 	"in",
-	"__isTruthy",
-	"__toArray",
 	"__applyFilter",
 	"__applyTest",
 	"__namespace",
-	"__makeLoop",
-	"__get",
-	"__prop",
-	"__scope",
-	"__out",
-	"__caller",
 ]);
 
 function isIdentStart(ch: number): boolean {
@@ -246,13 +239,7 @@ function tryFastPathRewrite(
 	if (localJs !== undefined) {
 		return localJs + expr.slice(i);
 	}
-	if (
-		root.startsWith("__v") ||
-		root.startsWith("__l") ||
-		JS_KEYWORDS.has(root)
-	) {
-		return expr;
-	}
+	if (JS_KEYWORDS.has(root)) return expr;
 	if (BLOCKED_PROPS.has(root)) {
 		return "undefined";
 	}
@@ -319,13 +306,7 @@ export function rewriteIdentifiersForScope(
 			continue;
 		}
 
-		if (
-			name.startsWith("__v") ||
-			name.startsWith("__l") ||
-			JS_KEYWORDS.has(name)
-		) {
-			continue;
-		}
+		if (JS_KEYWORDS.has(name)) continue;
 
 		out += expr.slice(lastEmit, start);
 		out += BLOCKED_PROPS.has(name)

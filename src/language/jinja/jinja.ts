@@ -4,7 +4,7 @@ import {
 	type Refusal,
 	hasRun,
 	holdValue,
-	inMacroRefusal,
+	inCaughtTextRefusal,
 	liveReference,
 	refuseFirst,
 	scanTemplate,
@@ -128,8 +128,10 @@ function getByPath(scope: ExprScope, path: string): unknown {
 	}
 	let current: unknown = scope;
 	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		if (key === undefined || isBlockedProp(key)) return undefined;
 		if (current == null || typeof current !== "object") return undefined;
-		current = (current as Record<string, unknown>)[keys[i]];
+		current = (current as Record<string, unknown>)[key];
 	}
 	return current;
 }
@@ -581,6 +583,20 @@ function compileExpr(expr: string): CompiledExpr {
 	const trimmed = expr.trim();
 	if (trimmed.length === 0) return () => "";
 
+	const named = parseNamespaceCall(trimmed);
+	if (named !== null) {
+		const values = named.map(({ key, expr: value }) => ({
+			key,
+			valueOf: compileExpr(value),
+		}));
+		return (scope) =>
+			createNamespace(
+				Object.fromEntries(
+					values.map(({ key, valueOf }) => [key, valueOf(scope)]),
+				),
+			);
+	}
+
 	const hasPipe = trimmed.includes("|");
 	const hasIs = trimmed.includes(" is ");
 
@@ -910,16 +926,8 @@ function separateLiveTokens(lexed: TemplateToken[]): {
 	const out: TemplateToken[] = [];
 	const refusals: Refusal[] = [];
 	let whole = false;
-	let macro: string | undefined;
 	for (const [i, token] of tokens.entries()) {
 		if (token.type !== "text") {
-			if (token.type === "statement") {
-				if (token.tag === "macro") {
-					macro = parseMacroSignature(token.payload).name;
-				} else if (token.tag === "endmacro") {
-					macro = undefined;
-				}
-			}
 			out.push(token);
 			continue;
 		}
@@ -930,9 +938,6 @@ function separateLiveTokens(lexed: TemplateToken[]): {
 			scanPlaceholders(token.value).openStart !== -1 ||
 			hasNestedPlaceholder(token.value);
 		for (const { kind, value } of scan.pieces) {
-			if (kind === "live" && macro !== undefined) {
-				refusals.push(inMacroRefusal(value, macro));
-			}
 			out.push({ type: kind, value });
 		}
 	}
@@ -944,6 +949,10 @@ class Parser {
 	private index = 0;
 	private lastStopTag: string | undefined;
 	private lastStopPayload: string | undefined;
+	/** The blocks around the current token that catch their text. */
+	private readonly catching: string[] = [];
+	/** For the shell and sqlite placeholders inside those blocks */
+	readonly refusals: Refusal[] = [];
 
 	constructor(tokens: TemplateToken[]) {
 		this.tokens = tokens;
@@ -993,6 +1002,10 @@ class Parser {
 			const token = this.tokens[this.index];
 			if (token === undefined) break;
 			if (token.type === "text" || token.type === "live") {
+				const block = this.catching.at(-1);
+				if (token.type === "live" && block !== undefined) {
+					this.refusals.push(inCaughtTextRefusal(token.value, block));
+				}
 				nodes.push({ kind: token.type, value: token.value });
 				this.index++;
 				continue;
@@ -1014,6 +1027,14 @@ class Parser {
 				nodes.push(stmtNode);
 			}
 		}
+		return nodes;
+	}
+
+	/** Parse a body whose text becomes a string for an expression or filter. */
+	private parseCaught(stopMask: number, block: string): Node[] {
+		this.catching.push(block);
+		const nodes = this.parseNodes(stopMask);
+		this.catching.pop();
 		return nodes;
 	}
 
@@ -1045,7 +1066,7 @@ class Parser {
 			.map((v) => v.trim())
 			.filter(Boolean);
 		const rawIterable = (match[2] ?? "").trim();
-		const ifSplit = splitTopLevelKeyword(rawIterable, "if");
+		const ifSplit = splitTopLevelKeyword(rawIterable, " if ");
 		const iterableExpr = (ifSplit[0] ?? "").trim();
 		const filterExpr =
 			ifSplit.length > 1 ? ifSplit.slice(1).join(" if ").trim() : undefined;
@@ -1089,7 +1110,7 @@ class Parser {
 			pipeParts.length > 1
 				? parseFilterChain(pipeParts.slice(1).join("|"))
 				: [];
-		const body = this.parseNodes(STOP_ENDSET);
+		const body = this.parseCaught(STOP_ENDSET, `the block set "${name}"`);
 		return { kind: "setBlock", name, filters, body };
 	}
 
@@ -1106,7 +1127,7 @@ class Parser {
 	private parseMacro(payload: string): Node {
 		this.index++;
 		const sig = parseMacroSignature(payload);
-		const body = this.parseNodes(STOP_ENDMACRO);
+		const body = this.parseCaught(STOP_ENDMACRO, `the macro "${sig.name}"`);
 		return {
 			kind: "macro",
 			name: sig.name,
@@ -1117,7 +1138,7 @@ class Parser {
 
 	private parseFilter(payload: string): Node {
 		this.index++;
-		const body = this.parseNodes(STOP_ENDFILTER);
+		const body = this.parseCaught(STOP_ENDFILTER, "a filter block");
 		return {
 			kind: "filter",
 			filters: parseFilterChain(payload),
@@ -1128,7 +1149,7 @@ class Parser {
 	private parseCall(payload: string): Node {
 		this.index++;
 		const { callerParams, calleeExpr } = parseCallHeader(payload);
-		const body = this.parseNodes(STOP_ENDCALL);
+		const body = this.parseCaught(STOP_ENDCALL, "a call block");
 		return {
 			kind: "call",
 			calleeExpr,
@@ -1198,9 +1219,12 @@ function parseMacroSignature(payload: string): {
 	return { name, params };
 }
 
+type Caller = (...args: unknown[]) => string;
+
 interface RenderControl {
 	signal: "none" | "break" | "continue";
-	caller?: (...args: unknown[]) => string;
+	/** One for the whole template: a macro can be called from any block. */
+	call: { caller?: Caller };
 	held: HeldOutput;
 }
 
@@ -1259,7 +1283,7 @@ function renderForNode(
 		child["loop"] = makeLoopContext(iterable, idx, 1);
 		const loopCtrl: RenderControl = {
 			signal: "none",
-			caller: ctrl.caller,
+			call: ctrl.call,
 			held: ctrl.held,
 		};
 		out += renderNodes(node.body, child, getExpr, loopCtrl);
@@ -1274,24 +1298,64 @@ function renderCallNode(
 	getExpr: (expr: string) => CompiledExpr,
 	ctrl: RenderControl,
 ): string {
-	const prevCaller = ctrl.caller;
-	ctrl.caller = (...args: unknown[]) => {
+	const { call } = ctrl;
+	const prevCaller = call.caller;
+	call.caller = (...args: unknown[]) => {
 		const child = Object.create(scope) as ExprScope;
 		for (const [idx, paramName] of node.callerParams.entries()) {
 			child[paramName] = args[idx];
 		}
-		return renderNodes(node.body, child, getExpr, {
-			signal: "none",
-			caller: prevCaller,
-			held: asWritten,
-		});
+		// A macro that the body calls must not get this caller again.
+		const own = call.caller;
+		call.caller = prevCaller;
+		try {
+			return renderNodes(node.body, child, getExpr, {
+				signal: "none",
+				call,
+				held: asWritten,
+			});
+		} finally {
+			call.caller = own;
+		}
 	};
 	try {
 		const val = getExpr(node.calleeExpr)(scope);
-		return val == null ? "" : String(val);
+		return val == null ? "" : ctrl.held.value(String(val));
 	} finally {
-		ctrl.caller = prevCaller;
+		call.caller = prevCaller;
 	}
+}
+
+/**
+ * The filtered text of a block that catches it. Undefined when `break` or
+ * `continue` left the block; `ctrl` then has the signal.
+ */
+function renderCaught(
+	node: Extract<Node, { kind: "setBlock" | "filter" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): unknown {
+	const inner: RenderControl = {
+		signal: "none",
+		call: ctrl.call,
+		held: asWritten,
+	};
+	const text = renderNodes(node.body, Object.create(scope), getExpr, inner);
+	ctrl.signal = inner.signal;
+	if (inner.signal !== "none") return undefined;
+	return applyNodeFilters(text, node.filters, scope, getExpr);
+}
+
+function setAttribute(
+	node: Extract<Node, { kind: "setAttr" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+): void {
+	if (isBlockedProp(node.prop)) return;
+	const target = getExpr(node.target)(scope);
+	if (target == null || typeof target !== "object") return;
+	(target as Record<string, unknown>)[node.prop] = getExpr(node.expr)(scope);
 }
 
 function renderIfNode(
@@ -1306,6 +1370,31 @@ function renderIfNode(
 		}
 	}
 	return renderNodes(node.elseBody, scope, getExpr, ctrl);
+}
+
+function macroFunction(
+	node: Extract<Node, { kind: "macro" }>,
+	scope: ExprScope,
+	getExpr: (expr: string) => CompiledExpr,
+	ctrl: RenderControl,
+): Caller {
+	return (...args: unknown[]) => {
+		const child = Object.create(scope) as ExprScope;
+		child["caller"] = ctrl.call.caller;
+		for (const [idx, param] of node.params.entries()) {
+			child[param.name] =
+				args[idx] !== undefined
+					? args[idx]
+					: param.defaultExpr !== undefined
+						? getExpr(param.defaultExpr)(child)
+						: undefined;
+		}
+		return renderNodes(node.body, child, getExpr, {
+			signal: "none",
+			call: ctrl.call,
+			held: asWritten,
+		});
+	};
 }
 
 function renderSingleNode(
@@ -1326,39 +1415,17 @@ function renderSingleNode(
 		case "set":
 			scope[node.name] = getExpr(node.expr)(scope);
 			return "";
-		case "setAttr": {
-			if (!isBlockedProp(node.prop)) {
-				const target = getExpr(node.target)(scope);
-				if (target != null && typeof target === "object") {
-					(target as Record<string, unknown>)[node.prop] = getExpr(node.expr)(
-						scope,
-					);
-				}
-			}
+		case "setAttr":
+			setAttribute(node, scope, getExpr);
 			return "";
-		}
 		case "setBlock": {
-			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
-				signal: "none",
-				caller: ctrl.caller,
-				held: asWritten,
-			});
-			scope[node.name] = applyNodeFilters(
-				rendered,
-				node.filters,
-				scope,
-				getExpr,
-			);
+			const val = renderCaught(node, scope, getExpr, ctrl);
+			if (ctrl.signal === "none") scope[node.name] = val;
 			return "";
 		}
 		case "filter": {
-			const rendered = renderNodes(node.body, Object.create(scope), getExpr, {
-				signal: "none",
-				caller: ctrl.caller,
-				held: asWritten,
-			});
-			const val = applyNodeFilters(rendered, node.filters, scope, getExpr);
-			return val == null ? "" : String(val);
+			const val = renderCaught(node, scope, getExpr, ctrl);
+			return val == null ? "" : ctrl.held.value(String(val));
 		}
 		case "with": {
 			const child = Object.create(scope) as ExprScope;
@@ -1368,23 +1435,7 @@ function renderSingleNode(
 			return renderNodes(node.body, child, getExpr, ctrl);
 		}
 		case "macro":
-			scope[node.name] = (...args: unknown[]) => {
-				const child = Object.create(scope) as ExprScope;
-				child["caller"] = ctrl.caller;
-				for (const [idx, param] of node.params.entries()) {
-					child[param.name] =
-						args[idx] !== undefined
-							? args[idx]
-							: param.defaultExpr !== undefined
-								? getExpr(param.defaultExpr)(child)
-								: undefined;
-				}
-				return renderNodes(node.body, child, getExpr, {
-					signal: "none",
-					caller: ctrl.caller,
-					held: asWritten,
-				});
-			};
+			scope[node.name] = macroFunction(node, scope, getExpr, ctrl);
 			return "";
 		case "call":
 			return renderCallNode(node, scope, getExpr, ctrl);
@@ -1419,22 +1470,34 @@ const AOT_EXPR_MATCH_REGEX =
 	/^(.*?)\s+is\s+(not\s+)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\((.*)\))?$/;
 const NAMESPACE_CALL_RE = /^namespace\s*\(([\s\S]*)\)$/;
 
-function rewriteNamespaceExpr(trimmed: string): string | null {
+/** The named values of `namespace(...)`, or null for another expression. */
+function parseNamespaceCall(
+	trimmed: string,
+): Array<{ key: string; expr: string }> | null {
 	const nsMatch = trimmed.match(NAMESPACE_CALL_RE);
 	if (nsMatch === null) return null;
 	const inner = (nsMatch[1] ?? "").trim();
-	if (inner.length === 0) return "__namespace()";
-	const entries = splitTopLevel(inner, ",")
-		.map((part) => part.trim())
-		.filter(Boolean);
-	const pairs: string[] = [];
-	for (const entry of entries) {
+	if (inner.length === 0) return [];
+	const values: Array<{ key: string; expr: string }> = [];
+	for (const part of splitTopLevel(inner, ",")) {
+		const entry = part.trim();
+		if (entry.length === 0) continue;
 		const eq = findTopLevelEquals(entry);
 		if (eq === -1) return null;
-		const key = entry.slice(0, eq).trim();
-		const val = aotExpr(entry.slice(eq + 1).trim());
-		pairs.push(`${JSON.stringify(key)}:${val}`);
+		values.push({
+			key: entry.slice(0, eq).trim(),
+			expr: entry.slice(eq + 1).trim(),
+		});
 	}
+	return values;
+}
+
+function rewriteNamespaceExpr(trimmed: string): string | null {
+	const values = parseNamespaceCall(trimmed);
+	if (values === null) return null;
+	const pairs = values.map(
+		({ key, expr }) => `${JSON.stringify(key)}:${aotExpr(expr)}`,
+	);
 	return `__namespace({${pairs.join(",")}})`;
 }
 
@@ -1493,7 +1556,9 @@ function compileToAot(ast: Node[]): CompiledJinjaRenderer | null {
 
 function compileTemplate(template: string): CompiledTemplate {
 	const { tokens, refusals, whole } = separateLiveTokens(lexTemplate(template));
-	const ast = new Parser(tokens).parse();
+	const parser = new Parser(tokens);
+	const ast = parser.parse();
+	refusals.push(...parser.refusals);
 
 	const aotRender = compileToAot(ast);
 	if (aotRender !== null) {
@@ -1519,7 +1584,11 @@ function compileTemplate(template: string): CompiledTemplate {
 		const scope = Object.create(null) as ExprScope;
 		scope["namespace"] = createNamespace;
 		for (const [k, v] of Object.entries(ctx)) scope[k] = v;
-		return renderNodes(ast, scope, getExpr, { signal: "none", held });
+		return renderNodes(ast, scope, getExpr, {
+			signal: "none",
+			call: {},
+			held,
+		});
 	};
 	return { ast, render: Object.assign(render, { refusals, whole }) };
 }

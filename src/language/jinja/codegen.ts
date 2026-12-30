@@ -82,6 +82,8 @@ interface EmitCtx {
 	parts: string[];
 	/** The shell and sqlite placeholders; the code names them by number. */
 	live: string[];
+	/** The JS variable that takes the text. */
+	out: string;
 	/** The text goes to an expression first, not straight to the output. */
 	caught: boolean;
 	/** Map from Jinja variable name -> unique JS variable identifier in scope. */
@@ -114,11 +116,12 @@ function emitExpr(expr: string, ctx: EmitCtx): string {
 	return rewriteIdentifiersForScope(rawJs, ctx.locals);
 }
 
-function childCtx(ctx: EmitCtx, caught = ctx.caught): EmitCtx {
+function childCtx(ctx: EmitCtx): EmitCtx {
 	return {
 		parts: ctx.parts,
 		live: ctx.live,
-		caught,
+		out: ctx.out,
+		caught: ctx.caught,
 		locals: new Map(ctx.locals),
 		scopeOwned: new Set<string>(),
 		loopDepth: ctx.loopDepth,
@@ -127,9 +130,21 @@ function childCtx(ctx: EmitCtx, caught = ctx.caught): EmitCtx {
 	};
 }
 
+/**
+ * A context for text that is caught: it gets a buffer of its own, so `break`
+ * and `continue` inside it leave the text before it alone.
+ */
+function caughtCtx(ctx: EmitCtx): EmitCtx {
+	const inner = childCtx(ctx);
+	inner.out = nextVar(inner);
+	inner.caught = true;
+	return inner;
+}
+
 /** Caught text stays as it is: the place that puts it out inserts it. */
-function emitText(variable: string, ctx: EmitCtx): string {
-	return ctx.caught ? `String(${variable})` : `__value(String(${variable}))`;
+function emitValue(variable: string, ctx: EmitCtx): string {
+	const text = `String(${variable})`;
+	return `${ctx.out}+=${variable}==null?'':${ctx.caught ? text : `__value(${text})`};`;
 }
 
 function syncCounter(parent: EmitCtx, child: EmitCtx): void {
@@ -276,18 +291,17 @@ function emitSetBlockNode(
 	node: Extract<JinjaAstNode, { kind: "setBlock" }>,
 	ctx: EmitCtx,
 ): void {
-	const savedOut = nextVar(ctx);
-	ctx.parts.push(`const ${savedOut}=__out;__out='';`);
-	const inner = childCtx(ctx, true);
+	const inner = caughtCtx(ctx);
+	ctx.parts.push(`let ${inner.out}='';`);
 	hoistScopeVars(node.body, inner);
 	emitNodes(node.body, inner);
 	syncCounter(ctx, inner);
 	const valVar = nextVar(ctx);
 	const filtered =
 		node.filters.length > 0
-			? emitFilterChain("__out", node.filters, ctx)
-			: "__out";
-	ctx.parts.push(`const ${valVar}=${filtered};__out=${savedOut};`);
+			? emitFilterChain(inner.out, node.filters, ctx)
+			: inner.out;
+	ctx.parts.push(`const ${valVar}=${filtered};`);
 	bindScopeVar(node.name, valVar, ctx);
 }
 
@@ -383,7 +397,7 @@ function emitMacroNode(
 	node: Extract<JinjaAstNode, { kind: "macro" }>,
 	ctx: EmitCtx,
 ): void {
-	const bodyCtx = childCtx(ctx, true);
+	const bodyCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
 	for (const p of node.params) {
 		const jsVar = nextLocal(bodyCtx);
@@ -407,7 +421,7 @@ function emitMacroNode(
 	}
 
 	ctx.parts.push(
-		`${macroJsVar}=function(${paramJsNames.join(",")}){let __out='';const ${callerJsVar}=__caller;`,
+		`${macroJsVar}=function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const ${callerJsVar}=__caller;`,
 	);
 	for (let pi = 0; pi < node.params.length; pi++) {
 		const p = node.params[pi];
@@ -421,7 +435,7 @@ function emitMacroNode(
 	hoistScopeVars(node.body, bodyCtx);
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
-	ctx.parts.push("return __out;};");
+	ctx.parts.push(`return ${bodyCtx.out};};`);
 }
 
 function emitCallNode(
@@ -431,7 +445,7 @@ function emitCallNode(
 	const callerVar = nextVar(ctx);
 	const prevCallerVar = nextVar(ctx);
 	const resVar = nextVar(ctx);
-	const callerCtx = childCtx(ctx, true);
+	const callerCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
 	for (const pName of node.callerParams) {
 		const jsVar = nextLocal(callerCtx);
@@ -439,16 +453,17 @@ function emitCallNode(
 		callerCtx.locals.set(pName, jsVar);
 		callerCtx.scopeOwned.add(pName);
 	}
+	// A macro that the body calls must not get this caller again.
 	ctx.parts.push(
-		`{const ${callerVar}=function(${paramJsNames.join(",")}){let __out='';`,
+		`{const ${callerVar}=function(${paramJsNames.join(",")}){let ${callerCtx.out}='';const __own=__caller;__caller=${prevCallerVar};try{`,
 	);
 	hoistScopeVars(node.body, callerCtx);
 	emitNodes(node.body, callerCtx);
 	syncCounter(ctx, callerCtx);
-	ctx.parts.push("return __out;};");
+	ctx.parts.push(`return ${callerCtx.out};}finally{__caller=__own;}};`);
 	const calleeJs = emitExpr(node.calleeExpr, ctx);
 	ctx.parts.push(
-		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}__out+=${resVar}==null?'':String(${resVar});}`,
+		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}${emitValue(resVar, ctx)}}`,
 	);
 }
 
@@ -501,17 +516,14 @@ function emitFilterNode(
 	node: Extract<JinjaAstNode, { kind: "filter" }>,
 	ctx: EmitCtx,
 ): void {
-	const savedOut = nextVar(ctx);
-	ctx.parts.push(`{const ${savedOut}=__out;__out='';`);
-	const inner = childCtx(ctx, true);
+	const inner = caughtCtx(ctx);
+	ctx.parts.push(`{let ${inner.out}='';`);
 	hoistScopeVars(node.body, inner);
 	emitNodes(node.body, inner);
 	syncCounter(ctx, inner);
-	const filtered = emitFilterChain("__out", node.filters, ctx);
+	const filtered = emitFilterChain(inner.out, node.filters, ctx);
 	const resVar = nextVar(ctx);
-	ctx.parts.push(
-		`const ${resVar}=${filtered};__out=${savedOut}+(${resVar}==null?'':String(${resVar}));}`,
-	);
+	ctx.parts.push(`const ${resVar}=${filtered};${emitValue(resVar, ctx)}}`);
 }
 
 function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
@@ -519,13 +531,13 @@ function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 		const node = nodes[ni];
 		if (node === undefined) continue;
 		if (node.kind === "text") {
-			ctx.parts.push(`__out+=${JSON.stringify(node.value)};`);
+			ctx.parts.push(`${ctx.out}+=${JSON.stringify(node.value)};`);
 		} else if (node.kind === "live") {
-			ctx.parts.push(`__out+=__live(${ctx.live.push(node.value) - 1});`);
+			ctx.parts.push(`${ctx.out}+=__live(${ctx.live.push(node.value) - 1});`);
 		} else if (node.kind === "output") {
 			const v = nextVar(ctx);
 			ctx.parts.push(
-				`{const ${v}=(${emitExpr(node.expr, ctx)});__out+=${v}==null?'':${emitText(v, ctx)};}`,
+				`{const ${v}=(${emitExpr(node.expr, ctx)});${emitValue(v, ctx)}}`,
 			);
 		} else if (node.kind === "set") {
 			emitSetNode(node, ctx);
@@ -564,6 +576,7 @@ export function compileJinjaAstToAot(
 	const ctx: EmitCtx = {
 		parts: ['"use strict";let __out="";let __caller=undefined;'],
 		live: [],
+		out: "__out",
 		caught: false,
 		locals: new Map<string, string>(),
 		scopeOwned: new Set<string>(),

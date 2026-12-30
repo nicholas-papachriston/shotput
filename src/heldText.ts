@@ -74,11 +74,15 @@ export interface Refusal {
 	message: string;
 }
 
-export function inMacroRefusal(placeholder: string, macro: string): Refusal {
+/** `block` names the block that catches the text around the placeholder. */
+export function inCaughtTextRefusal(
+	placeholder: string,
+	block: string,
+): Refusal {
 	const kind = liveKind(placeholderPath(placeholder)) ?? "shell";
 	return {
 		kind,
-		message: `A ${kind} placeholder inside the macro "${macro}" is not supported. Move it out of the macro. ${ADVICE[kind]}`,
+		message: `A ${kind} placeholder inside ${block} is not supported. Move it out of the block. ${ADVICE[kind]}`,
 	};
 }
 

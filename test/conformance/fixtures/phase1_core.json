@@ -49,6 +49,121 @@
 			"name": "call_block_with_caller_args",
 			"template": "{% macro wrap(items) %}{% for x in items %}{{ caller(x) }}{% endfor %}{% endmacro %}{% call(item) wrap(nums) %}[{{ item }}]{% endcall %}",
 			"context": { "nums": [10, 20] }
+		},
+		{
+			"name": "set_in_if_changes_outer",
+			"template": "{% set g='Hello' %}{% if vip %}{% set g='Dear' %}{% endif %}{{ g }}",
+			"context": {
+				"vip": true
+			}
+		},
+		{
+			"name": "set_only_in_if",
+			"template": "{% if ok %}{% set y = 1 %}{% endif %}[{{ y }}]",
+			"context": {
+				"ok": true
+			}
+		},
+		{
+			"name": "macro_in_if",
+			"template": "{% if vip %}{% macro g(a) %}<{{ a }}>{% endmacro %}{% endif %}{{ g(2) }}",
+			"context": {
+				"vip": true
+			}
+		},
+		{
+			"name": "set_from_itself_in_loop",
+			"template": "{% set y = 0 %}{% for i in xs %}{% set y = y + i %}{{ y }},{% endfor %}{{ y }}",
+			"context": {
+				"xs": [1, 2, 3]
+			}
+		},
+		{
+			"name": "with_from_outer_name",
+			"template": "{% set y = 1 %}{% with y = y + 1 %}{{ y }}{% endwith %}{{ y }}",
+			"context": {}
+		},
+		{
+			"name": "loop_in_with",
+			"template": "{% for i in xs %}{% with k = loop.index %}{{ k }}{% endwith %}{% endfor %}",
+			"context": {
+				"xs": [7, 8, 9]
+			}
+		},
+		{
+			"name": "not_before_filter_block",
+			"template": "{% if not no %}a{% endif %}{% filter upper %}text{% endfilter %}",
+			"context": {
+				"no": false
+			}
+		},
+		{
+			"name": "not_before_block_set",
+			"template": "{% if not no %}a{% endif %}{% set q %}hi{% endset %}[{{ q }}]",
+			"context": {
+				"no": false
+			}
+		},
+		{
+			"name": "not_before_call_block",
+			"template": "{% macro w() %}<{{ caller() }}>{% endmacro %}{% if not no %}{% call w() %}hi{% endcall %}{% endif %}",
+			"context": {
+				"no": false
+			}
+		},
+		{
+			"name": "not_loop_last",
+			"template": "{% for x in xs %}{{ x }}{% if not loop.last %}, {% endif %}{% endfor %}",
+			"context": {
+				"xs": ["a", "b"]
+			}
+		},
+		{
+			"name": "loop_list_name_with_if",
+			"template": "{% for g in gifts %}{{ g }};{% endfor %}{% for g in gifts if g > 1 %}{{ g }};{% endfor %}",
+			"context": {
+				"gifts": [1, 2]
+			}
+		},
+		{
+			"name": "call_block_in_loop",
+			"template": "{% macro w() %}<{{ caller() }}>{% endmacro %}{% for n in xs %}{% call w() %}{{ n }}{% endcall %}{% endfor %}",
+			"context": {
+				"xs": [1, 2]
+			}
+		},
+		{
+			"name": "nested_call_blocks",
+			"template": "{% macro w(t) %}<{{ t }}{{ caller() }}>{% endmacro %}{% call w('a') %}{% call w('b') %}x{% endcall %}{% endcall %}",
+			"context": {}
+		},
+		{
+			"name": "macro_with_optional_caller_in_call_body",
+			"template": "{% macro b() %}[{% if caller %}{{ caller() }}{% endif %}]{% endmacro %}{% macro a() %}<{{ caller() }}>{% endmacro %}{% call a() %}{{ b() }}{% endcall %}",
+			"context": {}
+		},
+		{
+			"name": "caught_value_with_braces",
+			"template": "{% set s | upper %}{{ x }}{% endset %}{{ s | length }}:{{ s }}",
+			"context": {
+				"x": "a{{b}}"
+			}
+		},
+		{
+			"name": "filter_block_value_with_braces",
+			"template": "{% filter upper %}{{ x }}!{% endfilter %}",
+			"context": {
+				"x": "a{{b}}"
+			}
+		},
+		{
+			"name": "names_of_the_renderer",
+			"template": "{{ __version }}|{{ __label }}|{{ __out }}",
+			"context": {
+				"__version": "v",
+				"__label": "l",
+				"__out": "o"
+			}
 		}
 	]
 }
