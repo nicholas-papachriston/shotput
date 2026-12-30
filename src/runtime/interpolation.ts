@@ -19,82 +19,18 @@ import {
 
 const log = getLogger("interpolation");
 
-const REGEX_ESCAPE = /[.*+?^${}()|[\]\\]/g;
-const SUBSTITUTE_LITERALS_REGEX_CACHE_CAP = 10_000;
-
-/** Cache compiled regex for substituteLiterals keyed by sorted keys (same keys => reuse regex). */
-const substituteLiteralsRegexCache = new Map<string, RegExp>();
-
-function substituteLiterals(
-	content: string,
-	literals: Map<string, string>,
-): string {
-	if (literals.size === 0) return content;
-	const keys = [...literals.keys()].sort((a, b) => b.length - a.length);
-	const cacheKey = JSON.stringify(keys);
-	let regex = substituteLiteralsRegexCache.get(cacheKey);
-	if (!regex) {
-		if (
-			substituteLiteralsRegexCache.size >= SUBSTITUTE_LITERALS_REGEX_CACHE_CAP
-		) {
-			const oldestKey = substituteLiteralsRegexCache.keys().next().value;
-			if (oldestKey !== undefined) {
-				substituteLiteralsRegexCache.delete(oldestKey);
-			}
-		}
-		const escaped = keys.map((k) => k.replace(REGEX_ESCAPE, "\\$&"));
-		regex = new RegExp(escaped.join("|"), "g");
-		substituteLiteralsRegexCache.set(cacheKey, regex);
-	}
-	return content.replace(regex, (match) => literals.get(match) ?? match);
-}
-
 export interface InterpolationResults {
 	processedTemplate: string;
 	resultMetadata?: ResultMetadataEntry[];
 	remainingLength: number;
 }
 
-type LiteralBox = { literals: Map<string, string> };
-
 function finishRootText(
 	text: string,
 	config: ShotputConfig,
 	depth: number,
-	literalBox: LiteralBox | undefined,
 ): string {
-	if (depth !== 0) return text;
-	const written = restoreText(config, text);
-	if (literalBox === undefined) return written;
-	if (literalBox.literals.size === 0) return written;
-	return substituteLiterals(written, literalBox.literals);
-}
-
-function emptyMatchResult(
-	contentAfterVariables: string,
-	config: ShotputConfig,
-	remainingLength: number,
-	depth: number,
-	literalBox: LiteralBox | undefined,
-): InterpolationResults {
-	return {
-		processedTemplate: finishRootText(
-			contentAfterVariables,
-			config,
-			depth,
-			literalBox,
-		),
-		remainingLength,
-	};
-}
-
-function resolveLiteralBox(
-	literalBox: LiteralBox | undefined,
-	depth: number,
-): LiteralBox | undefined {
-	if (literalBox !== undefined) return literalBox;
-	if (depth === 0) return { literals: new Map<string, string>() };
-	return undefined;
+	return depth === 0 ? restoreText(config, text) : text;
 }
 
 async function interpolateNested(
@@ -105,7 +41,6 @@ async function interpolateNested(
 	depth: number,
 	finalRemainingLength: number,
 	expandingPaths: Set<string>,
-	resolvedLiteralBox: LiteralBox | undefined,
 ): Promise<InterpolationResults> {
 	log.info(
 		`Found nested templates, recursing to depth ${depth + 1}/${config.maxNestingDepth}`,
@@ -127,14 +62,12 @@ async function interpolateNested(
 			depth + 1,
 			finalRemainingLength,
 			expandingPaths,
-			resolvedLiteralBox,
 		);
 		return {
 			processedTemplate: finishRootText(
 				nestedResults.processedTemplate,
 				config,
 				depth,
-				resolvedLiteralBox,
 			),
 			resultMetadata: [
 				...currentMetadata,
@@ -156,7 +89,6 @@ export const interpolation = async (
 	depth = 0,
 	remainingLength: number = config.maxPromptLength,
 	expandingPaths: Set<string> = new Set(),
-	literalBox?: LiteralBox,
 	mergeContext?: Record<string, unknown>,
 ): Promise<InterpolationResults> => {
 	if (depth === 0) {
@@ -169,16 +101,12 @@ export const interpolation = async (
 		effectiveConfig,
 		depth,
 	);
-	const resolvedLiteralBox = resolveLiteralBox(literalBox, depth);
 
 	if (!hasPlaceholder(contentAfterVariables, config)) {
-		return emptyMatchResult(
-			contentAfterVariables,
-			config,
+		return {
+			processedTemplate: finishRootText(contentAfterVariables, config, depth),
 			remainingLength,
-			depth,
-			resolvedLiteralBox,
-		);
+		};
 	}
 
 	const maxDepth = config.maxNestingDepth;
@@ -215,7 +143,6 @@ export const interpolation = async (
 				processedTemplate.trim(),
 				config,
 				depth,
-				resolvedLiteralBox,
 			),
 			resultMetadata: currentMetadata,
 			remainingLength: finalRemainingLength,
@@ -232,17 +159,11 @@ export const interpolation = async (
 			depth,
 			finalRemainingLength,
 			expandingPaths,
-			resolvedLiteralBox,
 		);
 	}
 
 	return {
-		processedTemplate: finishRootText(
-			processedTemplate.trim(),
-			config,
-			depth,
-			resolvedLiteralBox,
-		),
+		processedTemplate: finishRootText(processedTemplate.trim(), config, depth),
 		resultMetadata: currentMetadata,
 		remainingLength: finalRemainingLength,
 	};

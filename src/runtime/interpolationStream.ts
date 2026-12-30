@@ -65,7 +65,6 @@ export function interpolationStream(
 	depth = 0,
 	remainingLength: number = config.maxPromptLength,
 	expandingPaths: Set<string> = new Set(),
-	literalBox?: { literals: Map<string, string> },
 	mergeContext?: Record<string, unknown>,
 	rulesAlreadyEvaluated = false,
 	contentFullyEvaluated = false,
@@ -80,9 +79,6 @@ export function interpolationStream(
 		depth,
 		{ rulesAlreadyEvaluated, contentFullyEvaluated },
 	);
-	const resolvedLiteralBox =
-		literalBox ??
-		(depth === 0 ? { literals: new Map<string, string>() } : undefined);
 	const configToUse = effectiveConfig;
 
 	const output = (text: string) => outputText(config, text);
@@ -101,7 +97,7 @@ export function interpolationStream(
 		return {
 			stream,
 			metadata: Promise.resolve(metadata),
-			literalMap: resolvedLiteralBox?.literals,
+			literalMap: new Map(),
 		};
 	}
 
@@ -163,10 +159,6 @@ export function interpolationStream(
 			configToUse.maxPromptLength - usedLength,
 		);
 
-		if (currentMetadata.length === 0) {
-			bufferedSegments.push(contentAfterVariables);
-		}
-
 		if (parallelResult.pendingSuffix !== undefined) {
 			const pendingSuffix = parallelResult.pendingSuffix;
 			const moreMatches = hasPlaceholder(processedTemplate, config);
@@ -192,7 +184,6 @@ export function interpolationStream(
 						depth + 1,
 						finalRemainingLength,
 						expandingPaths,
-						resolvedLiteralBox,
 					);
 					controller.enqueue(output(nested.processedTemplate));
 					currentMetadata = [
@@ -215,9 +206,8 @@ export function interpolationStream(
 				controller.enqueue(output(pendingSuffix));
 			}
 		} else {
-			for (const segment of bufferedSegments) {
-				controller.enqueue(output(segment));
-			}
+			// Nothing was planned, so the text is as it was.
+			controller.enqueue(output(contentAfterVariables));
 		}
 
 		return { currentMetadata };
@@ -238,7 +228,7 @@ export function interpolationStream(
 								okfDocuments: m.okfDocuments,
 							})),
 						});
-						resolveLiteralMap(resolvedLiteralBox?.literals);
+						resolveLiteralMap(new Map());
 						controller.close();
 					})
 					.catch((err) => {
