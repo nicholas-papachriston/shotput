@@ -178,7 +178,6 @@ describe("a placeholder that goes over a border", () => {
 			"path.j2": `${raw("{{./")}${block("x")}${raw(".md}}")}`,
 			"tail.j2": `${block("x")}${raw("x.md}}")}`,
 			"open.j2": raw("{{./"),
-			"brace.j2": raw("{"),
 			"value.j2": `${raw("{{./")}{{ x }}`,
 			"closed.j2": `${raw("{{./")}{{ x }}${raw(".md}}")}`,
 			"name.j2": "x",
@@ -188,12 +187,10 @@ describe("a placeholder that goes over a border", () => {
 	it.each([
 		child("path.j2", ""),
 		child("tail.j2", block(raw("{{./"))),
-		child("tail.j2", block(raw("{"))),
 		child("tail.j2", block(`${raw("{{./")}{{ x }}`)),
 		`${raw("{{./")}{% extends 'tail.j2' %}`,
 		child("base.j2", block(`${raw("{{./")}{{ super() }}${raw(".md}}")}`)),
 		`{% include 'open.j2' %}${raw("x.md}}")}`,
-		`{% include 'brace.j2' %}${raw("{./x.md}}")}`,
 		`{% include 'value.j2' %}${raw(".md}}")}`,
 		`{% if x %}{% include 'open.j2' %}{% endif %}${raw("x.md}}")}`,
 	])("fails the run: %s", async (template) => {
@@ -203,6 +200,40 @@ describe("a placeholder that goes over a border", () => {
 	it("fails the run for a shell placeholder", async () => {
 		const template = child("shell.j2", block("INJ"));
 		expect(await failure(template)).toContain("shell placeholder");
+	});
+
+	it.each([
+		["{{sh", "ell:printf HI", "}}"],
+		["{{shell:pri", "ntf HI", "}}"],
+		["{", "{shell:printf HI}}", ""],
+		["", "{", "{shell:printf HI}}"],
+		["{{sql", "ite://x.db/query:SELECT 1", "}}"],
+	])(
+		"fails the run for a cut shell or sqlite placeholder: %s|%s|%s",
+		async (before, inside, after) => {
+			write({
+				"in.j2": raw(inside),
+				"if.j2": `{% if x %}${raw(inside)}{% endif %}`,
+			});
+			for (const file of ["in.j2", "if.j2"]) {
+				const template = `${raw(before)}{% include '${file}' %}${raw(after)}`;
+				expect(await failure(template, { x: 1 }, { sqlite: true })).toContain(
+					"Nothing can be inserted into a",
+				);
+			}
+		},
+	);
+
+	it("not for a single brace, as in JSON", async () => {
+		write({ "brace.j2": "{" });
+		expect(await text(`{\n  {%- block a %}"k":1{% endblock %}}`)).toBe(
+			'{"k":1}',
+		);
+		expect(await text(`{% include 'brace.j2' %}"a": 1}`)).toBe('{"a": 1}');
+		expect(
+			await text(`${raw("{")}${block(raw(`{shell:touch ${marker}}}`))}`),
+		).toBe(`{{shell:touch ${marker}}}`);
+		expect(existsSync(marker)).toBe(false);
 	});
 
 	it("not for one that is whole, or that an included file fills", async () => {
@@ -228,6 +259,29 @@ it("a value stays text in a block of any file", async () => {
 	]) {
 		expect(await text(child("v.j2", block(body)), { x })).toBe(`${x}|${x}`);
 	}
+});
+
+it("a value in a placeholder of a parent does not choose its kind", async () => {
+	write({ "kind.j2": `${raw("{{")}{{ x }}${raw("}}")}${block("")}` });
+	const x = "command:own";
+	expect(await failure(child("kind.j2", ""), { x })).toBe(
+		await failure(`${raw("{{")}{{ x }}${raw("}}")}`, { x }),
+	);
+});
+
+it("only calls inside each other count for the limit", async () => {
+	const template = `{% for i in xs %}${block("x")}{{ self.a() }}{% endfor %}`;
+	const xs = Array.from({ length: 300 }, (_, i) => i);
+	expect(await text(template, { xs })).toBe("x".repeat(600));
+});
+
+it("a template that looks like the key of another is compiled by itself", async () => {
+	write({ "part.j2": "P" });
+	const template = '{% include "part.j2" %}';
+	expect(await text(template)).toBe("P");
+	// The quotes are escaped here, so this include tag names no file.
+	const list = JSON.stringify([template, "part.j2", "P"]);
+	expect(await text(list)).toBe('["","part.j2","P"]');
 });
 
 describe("an error names the file and the line", () => {

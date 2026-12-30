@@ -194,6 +194,20 @@ function isSameList(a: string[], b: string[]): boolean {
 	return a.length === b.length && a.every((text, i) => text === b[i]);
 }
 
+/** Refuse the placeholders that run and that go over one of the positions. */
+export function refuseCut(text: string, positions: number[]): Refusal[] {
+	const refusals: Refusal[] = [];
+	for (const { start, end } of scanPlaceholders(text).spans) {
+		const placeholder = text.slice(start, end);
+		const kind = liveKind(placeholderPath(placeholder));
+		if (kind === undefined) continue;
+		if (positions.some((position) => start < position && position < end)) {
+			refusals.push(insertedRefusal(kind, placeholder));
+		}
+	}
+	return refusals;
+}
+
 export type HeldPiece = {
 	kind: "text" | "live" | "value";
 	/** The text as it is written */

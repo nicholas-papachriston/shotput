@@ -24,7 +24,7 @@ import {
 	lexTemplate,
 	separateLiveTokens,
 } from "./lexer";
-import { quotedPath, readTemplateSources } from "./sources";
+import { quotedPath, readTemplateSources, singleKey } from "./sources";
 import { findBlockCalls } from "./blockCalls";
 import { createNamespace, isBlockedProp, makeLoopContext } from "./scope";
 
@@ -1772,7 +1772,7 @@ export function getCompiledJinjaRenderer(
 			at,
 		);
 	}
-	return compiledFor(template, () => [lexTemplate(template)]);
+	return compiledFor(singleKey(template), () => [lexTemplate(template)]);
 }
 
 export async function renderJinjaTemplate(

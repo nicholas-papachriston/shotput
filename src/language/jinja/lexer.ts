@@ -2,6 +2,7 @@ import {
 	type Follower,
 	type Refusal,
 	crossingRefusal,
+	refuseCut,
 	scanTemplate,
 } from "../../heldText";
 import { hasNestedPlaceholder, scanPlaceholders } from "../../placeholders";
@@ -242,8 +243,7 @@ const BORDER_TAGS = new Set(["block", "endblock", "extends"]);
 
 function openPlaceholder(text: string): string | undefined {
 	const { openStart } = scanPlaceholders(text);
-	if (openStart !== -1) return text.slice(openStart);
-	return text.endsWith("{") ? "{" : undefined;
+	return openStart === -1 ? undefined : text.slice(openStart);
 }
 
 /**
@@ -275,6 +275,29 @@ function findCrossings(tokens: TemplateToken[]): Refusal[] {
 			parts.push("x");
 		}
 	}
+	return refusals;
+}
+
+/**
+ * Find the shell and sqlite placeholders that exist only when the text of an
+ * included file is joined to the text around it. They cannot run.
+ */
+function findCutPlaceholders(tokens: TemplateToken[]): Refusal[] {
+	const refusals: Refusal[] = [];
+	let text = "";
+	let edges: number[] = [];
+	const check = (): void => {
+		if (edges.length > 0) refusals.push(...refuseCut(text, edges));
+		text = "";
+		edges = [];
+	};
+	for (const token of tokens) {
+		if (token.type === "text") text += token.value;
+		else if (token.type === "file") edges.push(text.length);
+		else if (isBorder(token)) check();
+		else if (token.type === "output") text += "x";
+	}
+	check();
 	return refusals;
 }
 
@@ -312,6 +335,6 @@ export function separateLiveTokens(lexed: TemplateToken[]): {
 			out.push({ type: kind, value });
 		}
 	}
-	refusals.push(...findCrossings(tokens));
+	refusals.push(...findCrossings(tokens), ...findCutPlaceholders(tokens));
 	return { tokens: out, refusals, whole };
 }

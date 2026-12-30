@@ -319,6 +319,22 @@
 				"xs": [1, 2],
 				"no": false
 			}
+		},
+		{
+			"name": "plain_block_in_a_scoped_block",
+			"template": "{% for i in xs %}{% block a scoped %}{% block b %}<{{ i }}>{% endblock %}{% endblock %}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
+		},
+		{
+			"name": "self_in_a_scoped_block",
+			"template": "{% block b %}<{{ i }}>{% endblock %}{% for i in xs %}{% block a scoped %}{{ self.b() }}{% endblock %}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"no": false
+			}
 		}
 	]
 }

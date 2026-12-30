@@ -31,6 +31,11 @@ interface SourceFile {
 	text: string;
 }
 
+/** The key of a template that names no other file. */
+export function singleKey(template: string): string {
+	return `text:${template}`;
+}
+
 export function quotedPath(payload: string): string | undefined {
 	const match = payload.trim().match(QUOTED);
 	return match?.[1] ?? match?.[2];
@@ -63,13 +68,12 @@ class SourceReader {
 			trail.push(file);
 		}
 		return {
-			key: this.texts.length === 0 ? template : this.key(template),
+			key:
+				this.texts.length === 0
+					? singleKey(template)
+					: `files:${JSON.stringify([template, ...this.texts])}`,
 			chain,
 		};
-	}
-
-	private key(template: string): string {
-		return JSON.stringify([template, ...this.texts]);
 	}
 
 	/** Read one more file. Its path is checked each time. */
