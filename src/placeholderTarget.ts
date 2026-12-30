@@ -11,18 +11,32 @@ const KIND = /^[^\s:/\\]*:/;
 const USE_VALUE =
 	"Read the data in your own code and pass it as a context value.";
 
-/** The scheme and the host of an address, also with extra slashes. */
-const ADDRESS_START = /^([^/\\?#]*:)[/\\]+([^/\\?#]*)/;
-/** A value before two slashes can be the scheme. */
-const VALUE_AS_SCHEME = /^([^/\\?#]*)[/\\]{2,}([^/\\?#]*)/;
+/** An address up to and with the character that ends its host. */
+const COMPLETE_HOST = /^[^/\\?#]*:[/\\]+[^/\\?#]+[/\\?#]/;
+/** An address up to the place where its host begins. */
+const BEFORE_HOST = /^[^/\\?#]*:[/\\]+$/;
+/** What can follow a value that is the whole host. */
+const AFTER_HOST = /^(?:[/\\?#]|$)/;
+/** Text at the start that makes a value before it the scheme. */
+const HOST_AFTER_VALUE = /^[^/\\?#]*(?::[/\\]|[/\\]{2})[/\\]*([^/\\?#]*)/;
 
-/** True when a value could end or change a host that the template begins. */
+/**
+ * True when a value could end or change a host that the template begins. A
+ * value may stand after a complete host, be the whole host, or begin the
+ * address when no host follows it.
+ */
 function changesHost({ parts, inserted }: WrittenPath): boolean {
-	const text = parts.join(inserted).replace(/[\t\r\n]/g, "");
-	const start = text.match(ADDRESS_START) ?? text.match(VALUE_AS_SCHEME);
-	const [, scheme = "", host = ""] = start ?? [];
-	const hasOwnHost = host.replaceAll(inserted, "") !== "";
-	return hasOwnHost && `${scheme}${host}`.includes(inserted);
+	const texts = parts.map((part) => part.replace(/[\t\r\n]/g, ""));
+	const before = texts[0] ?? "";
+	const after = texts.slice(1).join(inserted);
+	if (before === "") {
+		const host = after.match(HOST_AFTER_VALUE)?.[1] ?? "";
+		return host.replaceAll(inserted, "") !== "";
+	}
+	if (COMPLETE_HOST.test(before)) return false;
+	return !(
+		BEFORE_HOST.test(before) && AFTER_HOST.test(after.replaceAll(inserted, ""))
+	);
 }
 
 /** Why a value may not stand where it does, or undefined. */

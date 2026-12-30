@@ -193,7 +193,6 @@ export async function runStreamingInternal(
 		cfg.maxPromptLength,
 		new Set(),
 		undefined,
-		undefined,
 		contentFullyEvaluated,
 		contentFullyEvaluated,
 	);
