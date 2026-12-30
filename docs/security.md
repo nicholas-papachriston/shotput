@@ -146,8 +146,8 @@ ln -s /etc/passwd ./data/passwd
 Always restrict HTTP access to specific domains:
 
 ```typescript
-// BAD: Allows any domain
-shotput().allowHttp(true).allowedDomains([])  // Empty = all allowed
+// BAD: Allows every public host
+shotput().allowHttp(true).allowedDomains([])  // Empty = all public hosts
 
 // GOOD: Explicit allowlist
 shotput()
@@ -197,7 +197,7 @@ shotput()
 - A redirect is a new request with the same checks. At most five are followed. A login in the URL and other headers do not go to another origin.
 - `httpTimeout` is one limit for the look-up, all redirects and the page.
 
-To use an internal page, read it in your own code and pass it as a context value.
+To use an internal page, read it in your own code and pass it as a context value. The same goes for a page on `localhost` during development.
 
 **With a proxy** (`HTTP_PROXY`, `HTTPS_PROXY`), the host is still looked up on this machine, and the proxy gets the address in place of the name. `NO_PROXY` is compared with the address too.
 
@@ -470,7 +470,7 @@ shotput()
 **What Shotput enforces:**
 
 - Paths containing `..` or `~` are rejected immediately.
-- The resolved absolute path must start with one of the `allowedBasePaths` entries.
+- The resolved absolute path must be one of the `allowedBasePaths` entries or lie below it.
 - Databases are opened with `{ readonly: true }` -- no writes are possible.
 - The query is written out in full in the template. A value in it fails the run; see [Values and Data](#values-and-data).
 
@@ -624,7 +624,7 @@ const base = shotput()
       ? ["api.example.com"]
       : env === "staging"
         ? ["api.staging.example.com"]
-        : []  // development: all domains allowed
+        : []  // development: all public hosts
   )
   .httpTimeout(env === "production" ? 5000 : 30000)
   .maxPromptLength(env === "production" ? 50000 : 100000)
