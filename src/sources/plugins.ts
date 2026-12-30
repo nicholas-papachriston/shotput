@@ -61,7 +61,7 @@ export interface SourcePlugin {
 	resolve(ctx: SourceContext): Promise<SourceResolution>;
 	/** Optional: estimate content length for planning (chars or tokens when tokenizer set) */
 	estimateLength?(rawPath: string, config: ShotputConfig): Promise<number>;
-	/** If true, returned content is parsed for nested {{placeholders}} */
+	/** If true, returned content is read as template text. If false, it stays text. */
 	readonly canContainTemplates: boolean;
 }
 

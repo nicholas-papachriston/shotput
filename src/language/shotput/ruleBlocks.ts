@@ -1,4 +1,4 @@
-import { mayHoldShellReference } from "../../shellReferences";
+import { mayHoldText } from "../../heldText";
 
 export const IF_CLOSE = "{{/if}}";
 export const ELSE_MARKER = "{{else}}";
@@ -144,8 +144,8 @@ function parseAllBlocksUncached(content: string): ParsedBlock[] {
  * Results are cached by template string (FIFO, cap 100) for repeated renders.
  */
 export function parseAllBlocks(content: string): ParsedBlock[] {
-	// A reference belongs to one run, so its text never comes again.
-	if (mayHoldShellReference(content)) return parseAllBlocksUncached(content);
+	// Held text belongs to one run, so the same content never comes again.
+	if (mayHoldText(content)) return parseAllBlocksUncached(content);
 	let cached = parseCache.get(content);
 	if (cached !== undefined) return cached;
 	cached = parseAllBlocksUncached(content);

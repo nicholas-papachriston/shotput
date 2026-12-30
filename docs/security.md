@@ -257,6 +257,31 @@ Before enabling function execution, consider:
 - Can this be pre-processed?
 - Can this use a safer data transformation approach?
 
+## Values and Data
+
+Only text that is written in the template is read as template text. The template is the root text and the local files that it includes, also command, subagent and local skill files, and the text of a custom source with `canContainTemplates: true`.
+
+**What stays text:**
+
+- Values: `{{context.x}}`, `{{params.x}}`, `{{env.X}}`, loop items, command parameters and the output of a Jinja2 expression.
+- Data: HTTP responses, S3 objects, database rows, shell output, the output of functions, remote skills, playbooks and custom sources with `canContainTemplates: false`.
+
+Placeholders, blocks and section markers in them appear in the output as they are. Do not keep template text in `context`; put it in a file or in the root template.
+
+**A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, and a value that is the whole path can also name a function file when functions are allowed. Allow only the values that you expect. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
+
+**A value cannot be a part of a block tag or a query.** `{{#if '{{context.x}}' == 'a'}}` and `{{sqlite://app.db/query:SELECT ... {{context.x}}}}` fail the run, whatever the value is, also with a Jinja2 expression in that place. In a block, name the value: `{{#if context.x == 'a'}}`, or `params.x` for a command parameter. Read rows that depend on a value in your own code:
+
+```typescript
+const rows = db.query("SELECT name FROM users WHERE team = ?").all(team);
+
+await shotput().template("{{context.rows}}").context({ rows: JSON.stringify(rows) }).run();
+```
+
+**Hooks and compressors** get the real text. When they change it, Shotput finds the inserted texts again by their number and order. If these are not the same as before, the whole result stays text and a warning is logged once. In a text with inserted braces, a placeholder that a hook adds stays text too. Data stays text after any hook.
+
+With `outputMode` "sectioned" or "messages", the sections are still read after such a change when no inserted text has a section marker in it and the change leaves all section markers as they were. In other cases the run fails with an error that names the hook or compressor. Change the values before the run then, or change the sections in a `preOutput` hook.
+
 ## Shell Execution Security
 
 Shell execution is disabled by default. With `.allowShell(true)`, only shell placeholders written in the template run.
@@ -408,6 +433,7 @@ shotput()
 - Paths containing `..` or `~` are rejected immediately.
 - The resolved absolute path must start with one of the `allowedBasePaths` entries.
 - Databases are opened with `{ readonly: true }` -- no writes are possible.
+- The query is written out in full in the template. A value in it fails the run; see [Values and Data](#values-and-data).
 
 ### Redis
 

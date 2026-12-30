@@ -7,7 +7,12 @@ import {
 	isOkfFrontmatter,
 	preferOkfDocument,
 } from "./okf";
-import { hasShellReference, restoreShell } from "./shellReferences";
+import {
+	keepMatch,
+	mayHoldText,
+	recordTemplate,
+	restoreText,
+} from "./heldText";
 import type { SourcePlugin } from "./sources/plugins";
 
 const log = getLogger("custom");
@@ -35,19 +40,23 @@ export const handleCustomSource = async (
 			resolvedPath: path,
 			config,
 			remainingLength,
-			match,
+			match: restoreText(config, match),
 			basePath,
 		};
+		keepMatch(ctx, match);
 		const resolution = await plugin.resolve(ctx);
+		const content = plugin.canContainTemplates
+			? recordTemplate(config, resolution.content, 0, "source")
+			: resolution.content;
 		const preferred = preferOkfDocument(
-			resolution.content,
+			content,
 			config.parseOkf === true,
 			path,
 		);
-		// The metadata shows the text as it is written, without references.
-		const written = hasShellReference(config, resolution.content)
+		// The metadata shows the text as it is written, without marks.
+		const written = mayHoldText(content)
 			? preferOkfDocument(
-					restoreShell(config, resolution.content),
+					restoreText(config, content),
 					config.parseOkf === true,
 					path,
 				)
@@ -78,7 +87,7 @@ export const handleCustomSource = async (
 		log.error(
 			`Failed to resolve custom source [${plugin.name}] ${path}: ${error}`,
 		);
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			path,
 		});
 	}

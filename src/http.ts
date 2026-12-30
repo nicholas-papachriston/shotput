@@ -127,7 +127,7 @@ export const handleHttp = async (
 		}
 
 		return {
-			operationResults: result.replace(match, content),
+			operationResults: result.replace(match, () => content),
 			combinedRemainingCount,
 			replacement: content,
 		};
@@ -143,7 +143,7 @@ export const handleHttp = async (
 			error instanceof Error && error.name === "TimeoutError"
 				? "[Error: Request Timeout]"
 				: `[Error fetching ${path}]`;
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message,
 		});
 	}

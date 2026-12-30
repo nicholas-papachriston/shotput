@@ -27,11 +27,14 @@ import {
 } from "../runtime/interpolationStream";
 import { registerBuiltins } from "../sources/registerBuiltins";
 import {
-	hasShellRun,
-	recordShell,
-	refuseShell,
-	startShellRun,
-} from "../shellReferences";
+	type Refusal,
+	cutText,
+	reattachText,
+	recordTemplate,
+	refuseFirst,
+	restoreText,
+	startRun,
+} from "../heldText";
 import { formatMessages, parseOutputSections } from "../support/sections";
 import { consumeStreamToString } from "../support/streamUtils";
 import type {
@@ -44,7 +47,7 @@ const log = getLogger("shotput");
 
 export interface ConfigWithCompiled extends ShotputConfig {
 	_compiledRootSegments?: Segment[];
-	_compiledShellRefusal?: string;
+	_compiledRefusals?: Refusal[];
 	_compiledJinjaRenderer?: CompiledJinjaRenderer;
 }
 
@@ -123,6 +126,7 @@ function extractDocumentMetadata(
 
 export async function runStreamingInternal(
 	config: ShotputConfig | ConfigWithCompiled,
+	holdOutput = false,
 ): Promise<RunStreamingInternalResult> {
 	const cfg = config as ConfigWithCompiled;
 	await ensureDirectoryExists(cfg.responseDir, cfg.templateDir);
@@ -153,13 +157,11 @@ export async function runStreamingInternal(
 		);
 	}
 
-	startShellRun(cfg);
+	startRun(cfg, holdOutput);
 	const compiledRoot = cfg._compiledRootSegments;
 	const compiledJinjaRenderer = cfg._compiledJinjaRenderer;
 	if (compiledRoot !== undefined) {
-		if (cfg._compiledShellRefusal !== undefined && hasShellRun(cfg)) {
-			refuseShell(cfg, cfg._compiledShellRefusal);
-		}
+		refuseFirst(cfg, cfg._compiledRefusals);
 		const context = cfg.context ?? {};
 		const env = typeof process !== "undefined" ? process.env : {};
 		const params = cfg.params;
@@ -175,7 +177,7 @@ export async function runStreamingInternal(
 			compiledJinjaRenderer,
 		);
 	} else {
-		templateContent = evaluateRules(recordShell(cfg, templateContent), cfg);
+		templateContent = evaluateRules(recordTemplate(cfg, templateContent), cfg);
 	}
 
 	const contentFullyEvaluated =
@@ -212,8 +214,10 @@ async function runFull(
 	const startTime = Date.now();
 	try {
 		const { stream, metadata, documentFrontmatter, documentOkf } =
-			await runStreamingInternal(config);
-		const processedTemplate = await consumeStreamToString(stream);
+			await runStreamingInternal(config, true);
+		// Values stay held until the sections are read.
+		let assembled = await consumeStreamToString(stream);
+		const processedTemplate = restoreText(config, assembled);
 		const resolvedMetadata = await metadata;
 		const duration = Date.now() - startTime;
 		const resultMetadata = resolvedMetadata.resultMetadata ?? [];
@@ -257,6 +261,12 @@ async function runFull(
 					metadata: { duration: Date.now() - startTime, resultMetadata: [] },
 				};
 			}
+			assembled = reattachText(
+				config,
+				assembled,
+				assemblyResult.content,
+				"postAssembly hook",
+			);
 			resultObject = {
 				...resultObject,
 				content: assemblyResult.content,
@@ -265,8 +275,12 @@ async function runFull(
 
 		if (outputMode === "sectioned" || outputMode === "messages") {
 			const { sections, remainingContent } = parseOutputSections(
-				resultObject.content ?? "",
+				assembled,
 				config.sectionBudgets,
+				{
+					restore: (text) => restoreText(config, text),
+					cut: (text, length) => cutText(config, text, length),
+				},
 			);
 			if (outputMode === "sectioned") {
 				resultObject = {
@@ -362,7 +376,7 @@ export async function runShotputStreaming(
 }
 
 /**
- * Stream segments with literalMap/literalMapPromise for client-side substitution.
+ * Stream segments in document order. They hold the text of every source.
  */
 export async function runShotputStreamingSegments(
 	configOverrides?: Partial<ShotputConfig> | Partial<ConfigWithCompiled>,

@@ -83,7 +83,7 @@ function typeFromScheme(
 	if (path.startsWith(SKILL_TEMPLATE)) return TemplateType.Skill;
 	const pathForSection = rawPath ?? path;
 	if (isSectionLiteral(pathForSection)) return TemplateType.String;
-	if (path.includes(FUNCTION_TEMPLATE)) return TemplateType.Function;
+	if (path.startsWith(FUNCTION_TEMPLATE)) return TemplateType.Function;
 	if (matchesCustomSource(path, rawPath, config)) return TemplateType.Custom;
 	if (GLOB_CHARS.test(path)) return TemplateType.Glob;
 	if (HTTP_PREFIX.test(path)) return TemplateType.Http;

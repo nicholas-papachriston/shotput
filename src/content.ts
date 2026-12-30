@@ -1,5 +1,5 @@
 import type { ShotputConfig } from "./config";
-import { cutShellText, restoreShell } from "./shellReferences";
+import { cutText, restoreText } from "./heldText";
 import { getCountFn } from "./tokens";
 import type { FileResult } from "./types";
 
@@ -16,7 +16,7 @@ export const processContent = async (
 	config?: ShotputConfig,
 ): Promise<FileResult> => {
 	const countFn = config ? getCountFn(config) : (t: string) => t.length;
-	const content = config ? restoreShell(config, source) : source;
+	const content = config ? restoreText(config, source) : source;
 	const contentLength = countFn(content);
 
 	if (contentLength <= remainingLength) {
@@ -53,7 +53,7 @@ export const processContent = async (
 	const usedLength = countFn(content.slice(0, low));
 
 	return {
-		content: config ? cutShellText(config, source, low) : content.slice(0, low),
+		content: config ? cutText(config, source, low) : content.slice(0, low),
 		length: usedLength,
 		truncated: true,
 		remainingLength: 0,

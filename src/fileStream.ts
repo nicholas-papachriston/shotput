@@ -2,7 +2,7 @@ import type { ShotputConfig } from "./config";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
 import { SecurityError, validatePath } from "./security";
-import { recordShell } from "./shellReferences";
+import { recordTemplate } from "./heldText";
 import { getCountFn } from "./tokens";
 
 const log = getLogger("fileStream");
@@ -82,9 +82,8 @@ export const handleFileStream = async (
 		const combinedRemaining = Math.max(0, remainingLength - usedLength);
 
 		return {
-			operationResults: result.replace(
-				match,
-				recordShell(config, content, fileHeader.length),
+			operationResults: result.replace(match, () =>
+				recordTemplate(config, content, fileHeader.length),
 			),
 			combinedRemainingCount: combinedRemaining,
 		};
@@ -94,7 +93,7 @@ export const handleFileStream = async (
 		} else {
 			log.error(`Failed to read file ${path}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			path,
 		});
 	}

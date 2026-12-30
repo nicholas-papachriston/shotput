@@ -62,7 +62,7 @@ export class ShotputProgram extends ShotputBase<ShotputProgram> {
 	}
 
 	/**
-	 * Stream segments with literalMap/literalMapPromise for client-side substitution.
+	 * Stream segments in document order. They hold the text of every source.
 	 */
 	streamSegments(): Promise<ShotputSegmentStreamOutput> {
 		return runShotputStreamingSegments(this.baseOverrides);

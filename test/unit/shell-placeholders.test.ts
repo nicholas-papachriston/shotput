@@ -53,7 +53,7 @@ const raw = (text: string): string => `{% raw %}${text}{% endraw %}`;
 
 const expectRefused = (error: unknown): void => {
 	expect(error).toBeInstanceOf(Error);
-	expect((error as Error).name).toBe("ShellPlaceholderError");
+	expect((error as Error).name).toBe("PlaceholderError");
 	expect((error as Error).message).toStartWith(REFUSED);
 	expect(existsSync(marker)).toBe(false);
 };
@@ -317,9 +317,9 @@ describe("a shell placeholder with something inserted fails the run", () => {
 	it("in a macro", async () => {
 		const macro = `{% macro m() %}${raw("{{shell:printf 1}}")}{% endmacro %}`;
 		const out = await run(`${macro}{{ m() }}`, {}, jinja);
-		expect(out.error?.name).toBe("ShellPlaceholderError");
+		expect(out.error?.name).toBe("PlaceholderError");
 		expect(out.error?.message).toStartWith(
-			'Shell placeholder inside the macro "m" is not supported.',
+			'A shell placeholder inside the macro "m" is not supported.',
 		);
 		const off = { ...jinja, allowShell: false };
 		expect((await run(`${macro}{{ m() }}`, {}, off)).content).toBe(

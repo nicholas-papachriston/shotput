@@ -5,7 +5,7 @@
 import type { ShotputConfig } from "../config";
 import { getLogger } from "../logger";
 import { ParallelProcessor } from "../parallelProcessor";
-import { recordShell, restoreShell, startShellRun } from "../shellReferences";
+import { recordTemplate, restoreText, startRun } from "../heldText";
 import { clearStatCache } from "../template";
 import { getCountFnAsync } from "../tokens";
 import type { ResultMetadataEntry } from "../types";
@@ -64,7 +64,7 @@ function finishRootText(
 	literalBox: LiteralBox | undefined,
 ): string {
 	if (depth !== 0) return text;
-	const written = restoreShell(config, text);
+	const written = restoreText(config, text);
 	if (literalBox === undefined) return written;
 	if (literalBox.literals.size === 0) return written;
 	return substituteLiterals(written, literalBox.literals);
@@ -114,7 +114,8 @@ async function interpolateNested(
 		expandingPaths.add(entry.path);
 	}
 	const inclusionBase = resolveNestedInclusionBase(
-		restoreShell(config, processedTemplate),
+		processedTemplate,
+		config,
 		currentMetadata,
 		basePath,
 	);
@@ -160,11 +161,11 @@ export const interpolation = async (
 ): Promise<InterpolationResults> => {
 	if (depth === 0) {
 		clearStatCache();
-		startShellRun(config);
+		startRun(config);
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
 	const contentAfterVariables = evaluateInterpolationContent(
-		depth === 0 ? recordShell(config, content) : content,
+		depth === 0 ? recordTemplate(config, content) : content,
 		effectiveConfig,
 		depth,
 	);
@@ -194,8 +195,6 @@ export const interpolation = async (
 		remainingLength,
 		undefined,
 		expandingPaths,
-		undefined,
-		resolvedLiteralBox,
 	);
 
 	const processedTemplate =
@@ -204,7 +203,7 @@ export const interpolation = async (
 			: evaluateInterpolationContent(processedContent, effectiveConfig, depth);
 	const currentMetadata = mapInterpolationMetadata(metadata);
 
-	const written = restoreShell(config, processedTemplate);
+	const written = restoreText(config, processedTemplate);
 	const usedLength = config.tokenizer
 		? await getCountFnAsync(config)(written)
 		: written.length;

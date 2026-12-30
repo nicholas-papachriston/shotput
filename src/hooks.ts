@@ -32,6 +32,8 @@ export interface SourceResult {
 /**
  * Runs after each source is resolved, before concatenation.
  * Receives SourceResult; return modified result. Use for per-source transforms (e.g. token counting).
+ * Inserted values and data stay text; keep them whole when you change the text around
+ * them, or placeholders in the result stay text too.
  */
 export type PostResolveSourceHook = (
 	result: SourceResult,
@@ -50,6 +52,8 @@ export interface AssemblyContext {
  * Runs after interpolation, before section parsing.
  * Receive AssemblyContext; return modified context or false to abort.
  * Use for global transforms (e.g. PII redaction, LLM-based compression).
+ * When it changes an inserted value that has braces, the sections are read only if
+ * the section markers are clearly those of the template. If not, the run fails.
  */
 export type PostAssemblyHook = (
 	ctx: AssemblyContext,

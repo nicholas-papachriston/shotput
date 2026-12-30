@@ -5,12 +5,18 @@ import { processContent } from "./content";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
 import { SecurityError, validatePath, validateSkillSource } from "./security";
-import { recordShell } from "./shellReferences";
+import { recordTemplate } from "./heldText";
 import { parseYaml } from "./yaml";
 
 const log = getLogger("skill");
 
 export const SKILL_TEMPLATE = "skill:";
+const REMOTE_SKILL_PREFIX = "github:";
+
+/** A remote skill is data: placeholders in it stay text. */
+export function isRemoteSkill(path: string): boolean {
+	return path.startsWith(`${SKILL_TEMPLATE}${REMOTE_SKILL_PREFIX}`);
+}
 
 interface SkillFrontmatter {
 	name: string;
@@ -94,7 +100,7 @@ const loadLocalSkill = async (
 	const parsed = parseSkillMd(content);
 
 	// Format the skill content
-	let formattedSkill = recordShell(
+	let formattedSkill = recordTemplate(
 		config,
 		`## Skill: ${parsed.frontmatter.name}
 
@@ -119,7 +125,7 @@ ${parsed.instructions}`,
 			})) {
 				const refPath = join(refDirValidated, refFile);
 				const refContent = await Bun.file(refPath).text();
-				referenceContent += `\n\n### Reference: ${refFile}\n\n${recordShell(config, refContent)}`;
+				referenceContent += `\n\n### Reference: ${refFile}\n\n${recordTemplate(config, refContent)}`;
 			}
 
 			if (referenceContent) {
@@ -236,8 +242,8 @@ const parseSkillPath = (
 	const cleanPath = includeReferences ? path.slice(0, -5) : path;
 
 	// Check for github: prefix
-	if (cleanPath.startsWith("github:")) {
-		const githubPath = cleanPath.slice(7); // Remove "github:"
+	if (cleanPath.startsWith(REMOTE_SKILL_PREFIX)) {
+		const githubPath = cleanPath.slice(REMOTE_SKILL_PREFIX.length);
 		const parts = githubPath.split("/");
 
 		if (parts.length < 3) {
@@ -315,7 +321,7 @@ export const handleSkill = async (
 		}
 
 		return {
-			operationResults: result.replace(match, processed.content),
+			operationResults: result.replace(match, () => processed.content),
 			combinedRemainingCount: processed.remainingLength,
 			replacement: processed.content,
 		};
@@ -325,7 +331,7 @@ export const handleSkill = async (
 		} else {
 			log.error(`Failed to load skill ${skillPath}: ${error}`);
 		}
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message: `[Error loading skill: ${skillPath}]`,
 		});
 	}
