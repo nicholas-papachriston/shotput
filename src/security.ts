@@ -49,7 +49,7 @@ export const validatePath = (
 
 	const resolvedAllowed = getResolvedAllowedPaths(config);
 	const isAllowed = resolvedAllowed.some((allowedPath) =>
-		resolvedPath.startsWith(allowedPath),
+		isWithinDir(resolvedPath, allowedPath),
 	);
 
 	if (!isAllowed) {
@@ -68,7 +68,8 @@ export const validatePath = (
 	return resolvedPath;
 };
 
-function isWithinDir(target: string, dir: string): boolean {
+/** True for the folder itself and for everything below it. */
+export function isWithinDir(target: string, dir: string): boolean {
 	if (target === dir) return true;
 	const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
 	return target.startsWith(prefix);
@@ -210,7 +211,7 @@ export const validateFunction = (
 
 	if (config.allowedFunctionPaths.length > 0) {
 		const isAllowed = config.allowedFunctionPaths.some((allowedPath) =>
-			resolvedPath.startsWith(resolve(allowedPath)),
+			isWithinDir(resolvedPath, resolve(allowedPath)),
 		);
 		if (!isAllowed) {
 			throw new SecurityError(

@@ -23,13 +23,13 @@ Each setter returns a new instance:
 | `.debug(v)` | `boolean` | `false` | Enable debug output |
 | `.debugFile(v)` | `string` | `"./templates/template_debug.txt"` | Debug output file path |
 | `.maxPromptLength(v)` | `number` | `100000` | Maximum output length in characters (or tokens when `tokenizer` is set) |
-| `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed base paths for file access |
+| `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed folders for file access, by whole names |
 | `.allowHttp(v)` | `boolean` | `true` | Allow HTTP/HTTPS requests |
 | `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP domains (empty = all allowed) |
 | `.httpTimeout(v)` | `number` | `30000` | HTTP request timeout in milliseconds |
 | `.httpStreamThresholdBytes(v)` | `number` | `1048576` | Byte threshold above which HTTP responses stream |
 | `.allowFunctions(v)` | `boolean` | `false` | Allow custom function execution |
-| `.allowedFunctionPaths(v)` | `string[]` | `[]` | Allowed paths for function execution |
+| `.allowedFunctionPaths(v)` | `string[]` | `[]` | Allowed files and folders for function execution, by whole names |
 | `.skillsDir(v)` | `string` | `"./skills"` | Local skills directory |
 | `.allowRemoteSkills(v)` | `boolean` | `false` | Allow loading skills from GitHub |
 | `.allowedSkillSources(v)` | `string[]` | `["anthropics/skills"]` | Allowed remote skill sources |
