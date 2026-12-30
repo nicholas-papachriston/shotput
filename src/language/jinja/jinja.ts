@@ -13,6 +13,7 @@ import {
 	type JinjaMacroParam,
 	type JinjaBlock,
 	type JinjaBlocks,
+	type LinkedFiles,
 	type LinkedTemplate,
 	compileJinjaAstToAot,
 } from "./codegen";
@@ -26,6 +27,7 @@ import {
 } from "./lexer";
 import { quotedPath, readTemplateSources, singleKey } from "./sources";
 import { findBlockCalls } from "./blockCalls";
+import { type ModuleSource, parseImportTag } from "./imports";
 import { createNamespace, isBlockedProp, makeLoopContext } from "./scope";
 
 export interface CompiledJinjaRenderer {
@@ -794,6 +796,8 @@ class Parser {
 	private extended = false;
 	/** The blocks of this file, and those of each file that it includes */
 	readonly blocks = new Map<TemplateUnit, Map<string, JinjaBlock>>();
+	/** The files that this file imports */
+	readonly modules = new Set<ModuleSource>();
 	/** An expression calls `super()` or `self.name()` */
 	callsBlocks = false;
 
@@ -837,10 +841,7 @@ class Parser {
 				return this.parseExtends(token);
 			case "from":
 			case "import":
-				throw new JinjaTemplateError(
-					`"${token.tag}" is not supported`,
-					token.at,
-				);
+				return this.parseImport(token);
 			default:
 				this.index++;
 				return undefined;
@@ -889,6 +890,15 @@ class Parser {
 			this.refusals.push(inCaughtTextRefusal(token.value, block));
 		}
 		return { kind: token.type, value: token.value };
+	}
+
+	private parseImport({ tag, payload, module }: StatementToken) {
+		this.index++;
+		const parsed = parseImportTag(tag, payload);
+		if (parsed === undefined || module === undefined) return undefined;
+		this.modules.add(module);
+		const { withContext, alias, names } = parsed;
+		return { kind: "import" as const, module, withContext, alias, names };
 	}
 
 	private parseExtends({ payload, at }: StatementToken): Node {
@@ -1423,7 +1433,8 @@ function renderSingleNode(
 			return "";
 		case "block":
 			return renderBlockNode(node, scope, getExpr, ctrl);
-		case "extends":
+		// A template with an import never comes here.
+		default:
 			return "";
 	}
 }
@@ -1619,25 +1630,27 @@ function aotSingle(trimmed: string): string {
 	return aotGroups(trimmed);
 }
 
-/** Parse each file by itself and bring the bodies of each block together. */
-function linkTemplate(chain: TemplateToken[][]): {
-	template: LinkedTemplate;
+interface Linking {
 	refusals: Refusal[];
 	whole: boolean;
-} {
+	strict: boolean;
+	/** The imported files; a file that they import comes behind them */
+	modules: Set<ModuleSource>;
+}
+
+/** Parse each file by itself and bring the bodies of each block together. */
+function linkFiles(chain: TemplateToken[][], linking: Linking): LinkedFiles {
 	const files: Node[][] = [];
 	const blocks = new Map<TemplateUnit, JinjaBlocks>();
 	const shared: JinjaBlocks = new Map();
-	const refusals: Refusal[] = [];
-	let whole = false;
-	let callsBlocks = false;
 	for (const fileTokens of chain) {
 		const separated = separateLiveTokens(fileTokens);
 		const parser = new Parser(separated.tokens);
 		files.push(parser.parse());
-		refusals.push(...separated.refusals, ...parser.refusals);
-		whole ||= separated.whole;
-		callsBlocks ||= parser.callsBlocks && parser.blocks.size > 0;
+		linking.refusals.push(...separated.refusals, ...parser.refusals);
+		linking.whole ||= separated.whole;
+		linking.strict ||= parser.callsBlocks && parser.blocks.size > 0;
+		for (const module of parser.modules) linking.modules.add(module);
 		for (const [unit, own] of parser.blocks) {
 			const target: JinjaBlocks = unit.included ? new Map() : shared;
 			blocks.set(unit, target);
@@ -1646,8 +1659,29 @@ function linkTemplate(chain: TemplateToken[][]): {
 			}
 		}
 	}
-	const strict = chain.length > 1 || callsBlocks;
-	return { template: { files, blocks, strict }, refusals, whole };
+	linking.strict ||= chain.length > 1 || linking.modules.size > 0;
+	return { files, blocks };
+}
+
+function linkTemplate(chain: TemplateToken[][]): {
+	template: LinkedTemplate;
+	refusals: Refusal[];
+	whole: boolean;
+} {
+	const linking: Linking = {
+		refusals: [],
+		whole: false,
+		strict: false,
+		modules: new Set(),
+	};
+	const main = linkFiles(chain, linking);
+	const modules = new Map<ModuleSource, LinkedFiles>();
+	// Linking a file can add the files that it imports while this runs.
+	for (const module of linking.modules) {
+		modules.set(module, linkFiles(module.chain, linking));
+	}
+	const { refusals, whole, strict } = linking;
+	return { template: { ...main, modules, strict }, refusals, whole };
 }
 
 function compileValid(chain: TemplateToken[][]): CompiledTemplate {

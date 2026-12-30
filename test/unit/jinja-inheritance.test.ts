@@ -362,7 +362,6 @@ describe("an error names the file and the line", () => {
 			child("base.j2", "\n{% set bad-name = 1 %}"),
 			"template:2: Invalid Jinja identifier: bad-name",
 		],
-		["\n{% import 'x.j2' as x %}", 'template:2: "import" is not supported'],
 	])("%s", async (template, message) => {
 		expect(await failure(template)).toBe(message);
 	});

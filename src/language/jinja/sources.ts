@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, relative } from "node:path";
 import type { ShotputConfig } from "../../config";
 import { validateRealPath } from "../../security";
+import { type ModuleSource, parseImportTag } from "./imports";
 import {
 	JinjaTemplateError,
 	type Place,
@@ -43,6 +44,10 @@ export function quotedPath(payload: string): string | undefined {
 
 class SourceReader {
 	private readonly texts: string[] = [];
+	/** Each imported file is read once in a run */
+	private readonly modules = new Map<string, ModuleSource>();
+	/** The template and the imported files that are read right now */
+	private readonly open: SourceFile[] = [];
 	private readonly config: ShotputConfig;
 	private readonly root: string;
 
@@ -52,21 +57,13 @@ class SourceReader {
 	}
 
 	async read(template: string): Promise<TemplateSources> {
-		let file: SourceFile = {
+		const file: SourceFile = {
 			unit: { name: "template", included: false },
 			dir: this.config.templateDir,
 			text: template,
 		};
-		const trail = [file];
-		const chain: TemplateToken[][] = [];
-		for (;;) {
-			const tokens = await this.expand(file, [file]);
-			chain.push(tokens);
-			const parent = findExtends(tokens);
-			if (parent === undefined) break;
-			file = await this.insert(parent.path, parent.at, trail, false);
-			trail.push(file);
-		}
+		this.open.push(file);
+		const chain = await this.readChain(file);
 		return {
 			key:
 				this.texts.length === 0
@@ -74,6 +71,38 @@ class SourceReader {
 					: `files:${JSON.stringify([template, ...this.texts])}`,
 			chain,
 		};
+	}
+
+	/** Read a file and those that it extends. */
+	private async readChain(first: SourceFile): Promise<TemplateToken[][]> {
+		let file = first;
+		const trail = [file];
+		const chain: TemplateToken[][] = [];
+		for (;;) {
+			const tokens = await this.expand(file, [file]);
+			chain.push(tokens);
+			const parent = findExtends(tokens);
+			if (parent === undefined) return chain;
+			file = await this.insert(parent.path, parent.at, trail, false);
+			trail.push(file);
+		}
+	}
+
+	private async readModule(
+		path: string,
+		at: Place,
+		from: SourceFile,
+	): Promise<ModuleSource> {
+		const trail = this.open.includes(from) ? this.open : [...this.open, from];
+		const file = await this.insert(path, at, trail, false);
+		const known = this.modules.get(file.unit.name);
+		if (known !== undefined) return known;
+		this.open.push(file);
+		const chain = await this.readChain(file);
+		this.open.pop();
+		const module = { name: file.unit.name, chain };
+		this.modules.set(module.name, module);
+		return module;
 	}
 
 	/** Read one more file. Its path is checked each time. */
@@ -117,11 +146,20 @@ class SourceReader {
 	): Promise<TemplateToken[]> {
 		const out: TemplateToken[] = [];
 		for (const token of lexTemplate(file.text, file.unit)) {
+			if (token.type !== "statement") {
+				out.push(token);
+				continue;
+			}
+			if (token.tag === "import" || token.tag === "from") {
+				const tag = parseImportTag(token.tag, token.payload);
+				if (tag === undefined) throw invalidImport(token);
+				const module = await this.readModule(tag.path, token.at, file);
+				out.push({ ...token, module });
+				continue;
+			}
 			const path =
-				token.type === "statement" && token.tag === "include"
-					? quotedPath(token.payload)
-					: undefined;
-			if (path === undefined || token.type !== "statement") {
+				token.tag === "include" ? quotedPath(token.payload) : undefined;
+			if (path === undefined) {
 				out.push(token);
 				continue;
 			}
@@ -133,6 +171,21 @@ class SourceReader {
 		}
 		return out;
 	}
+}
+
+function invalidImport({
+	tag,
+	payload,
+	at,
+}: {
+	tag: string;
+	payload: string;
+	at: Place;
+}): JinjaTemplateError {
+	return new JinjaTemplateError(
+		`This import tag is not valid: ${tag} ${payload}`,
+		at,
+	);
 }
 
 function findExtends(
@@ -158,7 +211,7 @@ function findExtends(
 	return undefined;
 }
 
-/** Read the template with every file that it includes and extends. */
+/** Read the template with every file that it includes, extends and imports. */
 export async function readTemplateSources(
 	template: string,
 	config: ShotputConfig,

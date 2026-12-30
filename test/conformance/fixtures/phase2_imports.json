@@ -1,0 +1,221 @@
+{
+	"files": {
+		"m.j2": "{% macro a() %}a{{ K }}{% endmacro %}{% macro b(x) %}b{{ x }}{{ a() }}{% endmacro %}{% set K = 7 %}",
+		"m2.j2": "{% macro a() %}other{% endmacro %}",
+		"ctx.j2": "{% macro c() %}[{{ x }}]{% endmacro %}",
+		"loop.j2": "{% macro c() %}[{{ i }}]{% endmacro %}",
+		"count.j2": "{% set ns = namespace(n=0) %}{% macro next() %}{% set ns.n = ns.n + 1 %}{{ ns.n }}{% endmacro %}",
+		"uses.j2": "{% import 'count.j2' as c %}{% macro next() %}{{ c.next() }}{% endmacro %}",
+		"again.j2": "{% from 'm.j2' import b as d %}{% macro e() %}({{ d(5) }}){% endmacro %}",
+		"if.j2": "{% if true %}{% set v = 'V' %}{% endif %}{% for i in [1] %}{% set w = 1 %}{% endfor %}",
+		"base.j2": "{% set q = 3 %}{% macro m() %}{{ self.t() }}{{ q }}{% endmacro %}{% block t %}T{% endblock %}",
+		"child.j2": "{% extends 'base.j2' %}{% block t %}C{{ q }}{% endblock %}",
+		"page.j2": "<{% block a %}{{ f() }}{% endblock %}>",
+		"box.j2": "{% macro box() %}[{{ caller() }}]{% endmacro %}{% macro line(t) %}{% call box() %}{{ t }}{% endcall %}{% endmacro %}",
+		"text.j2": "text{{ 1 }}{% set z = 1 %}",
+		"inc.j2": "{% from 'm.j2' import b %}{{ b(4) }}",
+		"index.j2": "{% set v = loop.index %}"
+	},
+	"cases": [
+		{
+			"name": "from",
+			"template": "{% from 'm.j2' import b %}{{ b(1) }}{{ K }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "from_with_other_names",
+			"template": "{% from 'm.j2' import a as p, b as q %}{{ p() }}{{ q(2) }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_as",
+			"template": "{% import 'm.j2' as m %}{{ m.b(2) }}{{ m.K }}{{ K }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "same_macro_name_in_two_files",
+			"template": "{% from 'm2.j2' import a %}{% from 'm.j2' import b %}{{ a() }}{{ b(1) }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "without_context",
+			"template": "{% from 'ctx.j2' import c %}{{ c() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "written_without_context",
+			"template": "{% from 'ctx.j2' import c without context %}{{ c() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "with_context",
+			"template": "{% from 'ctx.j2' import c with context %}{{ c() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "with_context_and_a_set",
+			"template": "{% set x = 'Y' %}{% import 'ctx.j2' as t with context %}{{ t.c() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "with_context_in_a_loop",
+			"template": "{% for i in xs %}{% from 'loop.j2' import c with context %}{{ c() }}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "one_run_for_all_imports",
+			"template": "{% import 'count.j2' as c %}{{ c.next() }}{% import 'count.j2' as d %}{{ d.next() }}{% from 'uses.j2' import next %}{{ next() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "one_run_in_a_loop",
+			"template": "{% for i in xs %}{% from 'count.j2' import next %}{{ next() }}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "a_run_for_each_import_with_context",
+			"template": "{% for i in xs %}{% from 'count.j2' import next with context %}{{ next() }}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_in_an_imported_file",
+			"template": "{% from 'again.j2' import e %}{{ e() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "names_set_in_a_condition",
+			"template": "{% from 'if.j2' import v %}{% import 'if.j2' as m %}{{ v }}{{ m.v }}{% if m.w is defined %}y{% else %}n{% endif %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "imported_file_with_a_block",
+			"template": "{% from 'base.j2' import m %}{{ m() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "imported_file_that_extends",
+			"template": "{% import 'child.j2' as c %}{{ c.m() }}{{ c.q }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_in_a_child",
+			"template": "{% extends 'page.j2' %}{% macro f() %}F{% endmacro %}{% from 'm.j2' import b %}{% block a %}{{ super() }}{{ b(1) }}{% endblock %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_in_a_block",
+			"template": "{% block a %}{% from 'm.j2' import b %}{{ b(1) }}{% endblock %}{% if b is defined %}y{% else %}n{% endif %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_in_a_macro",
+			"template": "{% macro k() %}{% from 'm.j2' import b %}{{ b(1) }}{% endmacro %}{{ k() }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_in_a_condition",
+			"template": "{% if xs %}{% from 'm.j2' import b %}{% endif %}{{ b(3) }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "call_of_an_imported_macro",
+			"template": "{% from 'box.j2' import box, line %}{% call box() %}in{% endcall %}{{ line('t') }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "text_of_the_file_is_not_printed",
+			"template": "{% import 'text.j2' as t %}{{ t.z }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "import_in_an_included_file",
+			"template": "{% include 'inc.j2' %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "filter_on_an_imported_macro",
+			"template": "{% import 'm.j2' as m %}{{ m.b(1) | upper }}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		},
+		{
+			"name": "with_context_and_the_loop",
+			"template": "{% for i in xs %}{% from 'index.j2' import v with context %}{{ v }}{{ loop.index }}{% endfor %}",
+			"context": {
+				"xs": [1, 2],
+				"x": "X"
+			}
+		}
+	]
+}
