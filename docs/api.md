@@ -25,7 +25,7 @@ Each setter returns a new instance:
 | `.maxPromptLength(v)` | `number` | `100000` | Maximum output length in characters (or tokens when `tokenizer` is set) |
 | `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed folders for file access, by whole names |
 | `.allowHttp(v)` | `boolean` | `true` | Allow HTTP/HTTPS requests |
-| `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP domains (empty = all allowed) |
+| `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP hosts (empty = all public hosts); see [Domain Whitelisting](./security.md#domain-whitelisting) |
 | `.httpTimeout(v)` | `number` | `30000` | HTTP request timeout in milliseconds |
 | `.httpStreamThresholdBytes(v)` | `number` | `1048576` | Byte threshold above which HTTP responses stream |
 | `.allowFunctions(v)` | `boolean` | `false` | Allow custom function execution |

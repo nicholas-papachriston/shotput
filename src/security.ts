@@ -1,6 +1,8 @@
 import { realpath } from "node:fs/promises";
+import { isIP } from "node:net";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import type { ShotputConfig } from "./config";
+import { isPublicAddress } from "./publicAddress";
 
 export class SecurityError extends Error {
 	constructor(message: string) {
@@ -10,7 +12,7 @@ export class SecurityError extends Error {
 }
 
 const resolvedAllowedPathsCache = new WeakMap<ShotputConfig, string[]>();
-const allowedDomainsRegexCache = new WeakMap<ShotputConfig, RegExp[]>();
+const allowedDomainsCache = new WeakMap<ShotputConfig, AllowedDomain[]>();
 
 function getResolvedAllowedPaths(config: ShotputConfig): string[] {
 	let resolved = resolvedAllowedPathsCache.get(config);
@@ -21,18 +23,69 @@ function getResolvedAllowedPaths(config: ShotputConfig): string[] {
 	return resolved;
 }
 
-function getAllowedDomainsRegexes(config: ShotputConfig): RegExp[] {
-	let regexes = allowedDomainsRegexCache.get(config);
-	if (!regexes) {
-		regexes = config.allowedDomains.map((domain) => {
-			const regexPattern = domain.startsWith(".")
-				? `^https?://[^/]+\\${domain}(/.*)?$`
-				: `^https?://${domain.replace(/\./g, "\\.")}(?:/.*)?$`;
-			return new RegExp(regexPattern);
-		});
-		allowedDomainsRegexCache.set(config, regexes);
+/** One entry of `allowedDomains`: a host, or `.host` for every name below it. */
+interface AllowedDomain {
+	host: string;
+	isSuffix: boolean;
+	port?: string;
+	path: string;
+}
+
+const DOMAIN_ENTRY =
+	/^(\.?)([^\s/:?#@[\]\\*]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?(\/[^\s?#\\]*)?$/i;
+
+/** An entry that cannot be read is an error: an empty list allows every host. */
+function parseAllowedDomain(entry: string): AllowedDomain {
+	const [, dot, name, port, path = ""] = entry.trim().match(DOMAIN_ENTRY) ?? [];
+	if (name === undefined || !URL.canParse(`http://${name}:${port ?? ""}/`)) {
+		throw new SecurityError(
+			`Invalid entry in allowedDomains: "${entry}". Write a host, ".host" for all names below it, and if needed a port or a path.`,
+		);
 	}
-	return regexes;
+	return {
+		host: withoutLastDot(new URL(`http://${name}/`).hostname),
+		isSuffix: dot === ".",
+		port: port === undefined ? undefined : String(Number(port)),
+		path: new URL(`http://host${path}`).pathname.replace(/\/+$/, ""),
+	};
+}
+
+function getAllowedDomains(config: ShotputConfig): AllowedDomain[] {
+	let domains = allowedDomainsCache.get(config);
+	if (!domains) {
+		domains = config.allowedDomains.map(parseAllowedDomain);
+		allowedDomainsCache.set(config, domains);
+	}
+	return domains;
+}
+
+function withoutLastDot(host: string): string {
+	return host.replace(/\.$/, "");
+}
+
+const DEFAULT_PORTS: Record<string, string> = {
+	"http:": "80",
+	"https:": "443",
+};
+
+/** A server can read these as a slash, and so leave the path that was checked. */
+export function hasCodedSlash(url: URL): boolean {
+	return /%2f|%5c/i.test(url.pathname);
+}
+
+function isInDomain(url: URL, domain: AllowedDomain): boolean {
+	const host = withoutLastDot(url.hostname);
+	const isHost = domain.isSuffix
+		? host.endsWith(`.${domain.host}`)
+		: host === domain.host;
+	const isPort =
+		domain.port === undefined
+			? url.port === ""
+			: (url.port || DEFAULT_PORTS[url.protocol]) === domain.port;
+	if (!isHost || !isPort) return false;
+	if (domain.path === "") return true;
+	if (hasCodedSlash(url)) return false;
+	return `${url.pathname}/`.startsWith(`${domain.path}/`);
 }
 
 /**
@@ -127,34 +180,16 @@ export const validateRealPath = async (
 	return realTarget;
 };
 
-/**
- * Checks if a hostname belongs to a private network.
- */
-const isPrivateNetwork = (hostname: string): boolean => {
-	// Check for localhost
-	if (
-		hostname === "localhost" ||
-		hostname === "127.0.0.1" ||
-		hostname === "::1"
-	) {
-		return true;
-	}
-
-	// Check for private IP ranges
-	const privateRanges = [
-		/^10\./,
-		/^172\.(1[6-9]|2[0-9]|3[0-1])\./,
-		/^192\.168\./,
-		/^169\.254\./, // link-local
-		/^fc00:/, // IPv6 unique local
-		/^fe80:/, // IPv6 link-local
-	];
-
-	return privateRanges.some((range) => range.test(hostname));
-};
+/** A name is only known to be private when it is localhost; the rest needs a look-up. */
+function isPrivateHost(hostname: string): boolean {
+	const host = hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+	if (host === "localhost" || host.endsWith(".localhost")) return true;
+	return isIP(host) !== 0 && !isPublicAddress(host);
+}
 
 /**
- * Validates a URL against allowed domains and security policies.
+ * Validates a URL against allowed domains and security policies. `safeFetch`
+ * also checks the addresses that the name of the host leads to.
  */
 export const validateUrl = (config: ShotputConfig, url: string): void => {
 	if (!config.allowHttp) {
@@ -172,7 +207,7 @@ export const validateUrl = (config: ShotputConfig, url: string): void => {
 
 		// Block private/local network ranges
 		const hostname = parsedUrl.hostname;
-		if (isPrivateNetwork(hostname)) {
+		if (isPrivateHost(hostname)) {
 			throw new SecurityError(
 				`Access to private networks is not allowed: ${hostname}`,
 			);
@@ -180,8 +215,9 @@ export const validateUrl = (config: ShotputConfig, url: string): void => {
 
 		// Check against allowed domains if specified
 		if (config.allowedDomains.length > 0) {
-			const allowedRegexes = getAllowedDomainsRegexes(config);
-			const isAllowed = allowedRegexes.some((pattern) => pattern.test(url));
+			const isAllowed = getAllowedDomains(config).some((domain) =>
+				isInDomain(parsedUrl, domain),
+			);
 			if (!isAllowed) {
 				throw new SecurityError(`Domain not in allowlist: ${hostname}`);
 			}
@@ -282,6 +318,11 @@ export const validateSkillSource = (
 	config: ShotputConfig,
 	source: string,
 ): void => {
+	if (!/^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/.test(source)) {
+		throw new SecurityError(
+			`Invalid remote skill source: ${source}. Expected owner/repo`,
+		);
+	}
 	if (
 		config.allowedSkillSources &&
 		config.allowedSkillSources.length > 0 &&

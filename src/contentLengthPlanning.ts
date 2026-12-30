@@ -6,6 +6,7 @@ import type { Semaphore } from "./semaphore";
 import { getMatchingPlugin } from "./sources/plugins";
 import type { ProcessingProgress } from "./types";
 import { TemplateType } from "./types";
+import { safeFetch } from "./webRequest";
 
 /** When tokenizer is set, planning uses token estimates; convert bytes to tokens with this. */
 const CHARS_PER_TOKEN = 4;
@@ -34,7 +35,7 @@ export async function estimateContentLength(
 			}
 
 			case TemplateType.Http: {
-				const response = await fetch(task.path, {
+				const response = await safeFetch(config, task.path, {
 					method: "HEAD",
 					signal: AbortSignal.timeout(config.httpTimeout),
 				});

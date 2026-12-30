@@ -3,7 +3,13 @@ import { FORMAT_PATH_PREFIX_REGEX } from "./format";
 import { getLogger } from "./logger";
 import { resolveTemplatePath } from "./pathResolve";
 import { placeholderPath, scanPlaceholders } from "./placeholders";
-import { findReferences, isOutsideLiveText, restoreText } from "./heldText";
+import {
+	findReferences,
+	isOutsideLiveText,
+	PlaceholderError,
+	refuseInHost,
+	restoreText,
+} from "./heldText";
 import { findTemplateType } from "./template";
 import { TemplateType } from "./types";
 
@@ -171,6 +177,10 @@ export async function planTemplates(
 				continue;
 			}
 
+			if (templateType === TemplateType.Http) {
+				refuseInHost(config, placeholderPath(match));
+			}
+
 			if (templateType === TemplateType.Custom) {
 				path = rawPath;
 			}
@@ -185,6 +195,7 @@ export async function planTemplates(
 				priority: calculatePriority(templateType, i),
 			});
 		} catch (error) {
+			if (error instanceof PlaceholderError) throw error;
 			log.warn(`Failed to determine template type for ${path}: ${error}`);
 		}
 	}

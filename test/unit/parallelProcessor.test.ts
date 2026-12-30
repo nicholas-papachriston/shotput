@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type ShotputConfig, createConfig } from "../../src/config";
 import { ParallelProcessor } from "../../src/parallelProcessor";
 import { TemplateType } from "../../src/types";
+import { setHostLookupForTests } from "../../src/webRequest";
 
 describe("ParallelProcessor", () => {
 	const originalFetch = global.fetch;
@@ -17,12 +18,14 @@ describe("ParallelProcessor", () => {
 	let processor: ParallelProcessor;
 
 	beforeEach(() => {
+		setHostLookupForTests(async () => [{ address: "93.184.215.14" }]);
 		processor = new ParallelProcessor(testConfig);
 	});
 
 	afterEach(() => {
 		mock.restore();
 		global.fetch = originalFetch;
+		setHostLookupForTests(null);
 	});
 
 	describe("constructor", () => {

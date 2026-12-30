@@ -15,6 +15,7 @@ import type { ShotputConfig } from "../../src/config";
 import { compileShotputTemplate, shotput } from "../../src/index";
 import type { AssemblyContext, SourceResult } from "../../src/index";
 import type { SourcePlugin } from "../../src/sources/plugins";
+import { setHostLookupForTests } from "../../src/webRequest";
 
 let root = "";
 
@@ -316,6 +317,7 @@ describe("data stays text", () => {
 
 	it("a web page", async () => {
 		const page = "{{./a.txt}} {{context.x}} $& {{#if true}}";
+		setHostLookupForTests(async () => [{ address: "93.184.215.14" }]);
 		const fetched = spyOn(globalThis, "fetch").mockImplementation(
 			(async () => new Response(page)) as unknown as typeof fetch,
 		);
@@ -331,6 +333,7 @@ describe("data stays text", () => {
 			expect(out.content).toBe(`${page} X`);
 		} finally {
 			fetched.mockRestore();
+			setHostLookupForTests(null);
 		}
 	});
 
