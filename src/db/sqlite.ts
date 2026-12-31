@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { isAbsolute, resolve } from "node:path";
 import type { ShotputConfig } from "../config";
+import { isWithinDir } from "../security";
 
-const SQLITE_PREFIX = "sqlite://";
+export const SQLITE_PREFIX = "sqlite://";
 const QUERY_PART = "/query:";
 
 export interface SqliteParsed {
@@ -40,7 +41,7 @@ export function validateSqlitePath(
 		? resolve(filePath)
 		: resolve(basePath, filePath);
 	const allowed = config.allowedBasePaths.map((p) => resolve(p));
-	const isAllowed = allowed.some((a) => resolvedPath.startsWith(a));
+	const isAllowed = allowed.some((dir) => isWithinDir(resolvedPath, dir));
 	if (!isAllowed) {
 		throw new Error(
 			`Path traversal detected: ${filePath} resolves to ${resolvedPath}, which is outside allowed paths`,

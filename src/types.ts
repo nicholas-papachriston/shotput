@@ -190,16 +190,16 @@ export interface ShotputStreamingOutput {
 
 /**
  * Result of shotputStreamingSegments(): same as ShotputStreamingOutput plus literalMap.
- * Use literalMap for client-side substitution when custom sources emit literal placeholders.
+ * The segments hold the text of every source, so the map is empty.
  */
 export interface ShotputSegmentStreamOutput {
 	/** ReadableStream of string segments in document order */
 	stream: ReadableStream<string>;
 	/** Resolves when stream finishes */
 	metadata: Promise<ShotputOutput["metadata"]>;
-	/** Map of placeholder -> literal replacement; set when custom sources emit literals */
+	/** Always empty: the segments hold the text itself */
 	literalMap?: Map<string, string>;
-	/** Resolves when stream is finished; use for literalMap when streaming */
+	/** Resolves to the empty map when the stream is finished */
 	literalMapPromise?: Promise<Map<string, string> | undefined>;
 	/** Set when processing threw */
 	error?: Error;

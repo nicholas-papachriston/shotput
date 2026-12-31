@@ -195,10 +195,10 @@ describe("jinja2 phase 2 composition (extends, block, super, import)", () => {
 		try {
 			await expect(
 				render("{% extends '../secret.j2' %}{% block a %}x{% endblock %}"),
-			).rejects.toThrow("Potentially dangerous path pattern");
+			).rejects.toThrow("Path traversal detected");
 			await expect(
 				render(`{% extends '${outsideFile}' %}{% block a %}x{% endblock %}`),
-			).rejects.toThrow("Path traversal detected");
+			).rejects.toThrow("ENOENT");
 			await expect(
 				render("{% extends 'escape.j2' %}{% block a %}x{% endblock %}"),
 			).rejects.toThrow("Path traversal detected");

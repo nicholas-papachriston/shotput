@@ -1,4 +1,4 @@
-import { isBlockedProp } from "./scope";
+import { isBlockedKey } from "./values";
 import { applyJinjaTest } from "./tests";
 
 /**
@@ -24,7 +24,7 @@ function toItemsArray(value: unknown): unknown[] {
 function getAttr(obj: unknown, attr: string): unknown {
 	let current: unknown = obj;
 	for (const part of attr.split(".")) {
-		if (isBlockedProp(part) || current == null || typeof current !== "object") {
+		if (isBlockedKey(part) || current == null || typeof current !== "object") {
 			return undefined;
 		}
 		current = (current as Record<string, unknown>)[part];

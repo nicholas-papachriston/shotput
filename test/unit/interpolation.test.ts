@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createConfig } from "../../src/config";
 import { interpolation } from "../../src/runtime/interpolation";
 import { interpolationStream } from "../../src/runtime/interpolationStream";
@@ -194,26 +197,9 @@ describe("interpolation", () => {
 			0,
 			100000,
 			new Set(),
-			undefined,
 			{ override: "merged" },
 		);
 		expect(result.processedTemplate).toBe("default merged");
-	});
-
-	it("should substitute literals when literalBox has entries and no matches", async () => {
-		const literalBox = { literals: new Map<string, string>() };
-		literalBox.literals.set("__SHOTPUT_LITERAL_0__", "literal-content");
-		const template = "Prefix __SHOTPUT_LITERAL_0__ suffix";
-		const result = await interpolation(
-			template,
-			defaultConfig,
-			process.cwd(),
-			0,
-			100000,
-			new Set(),
-			literalBox,
-		);
-		expect(result.processedTemplate).toContain("literal-content");
 	});
 
 	it("should return remainingLength in result", async () => {
@@ -324,6 +310,26 @@ describe("interpolationStream", () => {
 		expect(concatenated).toContain("filename:");
 		expect(concatenated).toContain(" B ");
 		expect(concatenated).toContain(" C");
+	});
+
+	it("writes a template once when no placeholder fits into the limit", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "shotput-once-"));
+		writeFileSync(join(dir, "big.md"), "B".repeat(100));
+		const template = "A {{./big.md}} Z";
+		try {
+			for (const limits of [
+				{ maxPromptLength: 5 },
+				{ maxPromptLength: 50, maxNestingDepth: 0 },
+			]) {
+				const config = createConfig({ allowedBasePaths: [dir], ...limits });
+				const { stream } = interpolationStream(template, config, dir);
+				const parts: string[] = [];
+				for await (const part of stream) parts.push(part);
+				expect(parts.join("")).toBe(template);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("should resolve literalMapPromise when custom sources emit literals", async () => {

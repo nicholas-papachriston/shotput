@@ -2,7 +2,7 @@ import { ShotputBuilder, ShotputProgram } from "./builder";
 import type { ShotputConfig } from "./config";
 import { createConfig } from "./config";
 import { getCompiledJinjaRenderer } from "./language/jinja";
-import { compileLoopBody, parseAllBlocks } from "./language/shotput";
+import { compileRoot, parseAllBlocks } from "./language/shotput";
 import type { ConfigWithCompiled } from "./runtime/engine";
 
 export * from "./api";
@@ -37,11 +37,12 @@ export function compileShotputTemplate(
 	}
 	parseAllBlocks(template);
 	const engine = (merged.expressionEngine ?? "js") as "js" | "safe";
-	const compiledRoot = compileLoopBody(template, { engine });
+	const { segments, refusals } = compileRoot(template, engine);
 	return new ShotputProgram({
 		...merged,
 		template,
-		_compiledRootSegments: compiledRoot,
+		_compiledRootSegments: segments,
+		_compiledRefusals: refusals,
 	} as Partial<ConfigWithCompiled>);
 }
 

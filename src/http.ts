@@ -2,8 +2,9 @@ import type { ShotputConfig } from "./config";
 import { processContent } from "./content";
 import { handlerErrorResult } from "./handlerResult";
 import { getLogger } from "./logger";
-import { SecurityError, validateUrl } from "./security";
+import { SecurityError } from "./security";
 import { getCountFn } from "./tokens";
+import { safeFetch } from "./webRequest";
 
 const log = getLogger("http");
 
@@ -60,7 +61,7 @@ async function readHttpBodyStream(
 
 /**
  * Handles HTTP/HTTPS resource interpolation.
- * Validates the URL against security rules before fetching.
+ * `safeFetch` checks the address before each request.
  * Uses response body stream when Content-Length >= httpStreamThresholdBytes to reduce memory use.
  */
 export const handleHttp = async (
@@ -77,9 +78,7 @@ export const handleHttp = async (
 	log.info(`Handling HTTP request: ${path}`);
 
 	try {
-		validateUrl(config, path);
-
-		const response = await fetch(path, {
+		const response = await safeFetch(config, path, {
 			signal: AbortSignal.timeout(config.httpTimeout),
 		});
 
@@ -127,7 +126,7 @@ export const handleHttp = async (
 		}
 
 		return {
-			operationResults: result.replace(match, content),
+			operationResults: result.replace(match, () => content),
 			combinedRemainingCount,
 			replacement: content,
 		};
@@ -143,7 +142,7 @@ export const handleHttp = async (
 			error instanceof Error && error.name === "TimeoutError"
 				? "[Error: Request Timeout]"
 				: `[Error fetching ${path}]`;
-		return handlerErrorResult(result, match, remainingLength, error, {
+		return handlerErrorResult(config, result, match, remainingLength, error, {
 			message,
 		});
 	}

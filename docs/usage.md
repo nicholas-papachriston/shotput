@@ -52,10 +52,14 @@ Use Jinja syntax for the root template in either of these ways:
 - Set `.templateSyntax("jinja2")`
 - Or set `.templateFile("prompt.jinja")` (also supports `.jinja2` and `.j2`), which auto-selects Jinja mode unless `templateSyntax` is explicitly provided
 
-Jinja templates support include preprocessing:
+Jinja templates can include other files and extend a base template:
 
 ```jinja
+{% extends "./base.jinja" %}
+{% block body %}
 {% include "./partials/header.jinja" %}
+{{ super() }}
+{% endblock %}
 ```
 
 ## Variables, conditionals, and loops
@@ -80,7 +84,8 @@ Inject context, params, and env directly into the template body, and use conditi
 - **Variables:** `{{context.x}}`, `{{params.x}}`, `{{env.X}}` (nested paths like `{{context.project.name}}` supported). Missing keys become empty string.
 - **Conditionals:** `{{#if expr}}...{{else}}...{{/if}}`. Use `expressionEngine: "safe"` to restrict to simple comparisons and `context`/`env`/`params` paths.
 - **Loops:** `{{#each context.list}}...{{/each}}`. Inside the block, `{{context.__loop.item}}` is the current element and `{{context.__loop.index}}` is the zero-based index. Non-arrays are treated as single-element; empty/missing as empty.
-- **Shell:** `{{shell:...}}` executes in a system shell and interpolates stdout. Enable with `.allowShell(true)` (or `ALLOW_SHELL=true`). Optional timeout via `.shellTimeoutMs(ms)` / `SHELL_TIMEOUT_MS`.
+- **Values are text:** placeholders and blocks inside a value, a web page, a database row or the output of a function are not read. A value cannot be a part of a block tag: write `{{#if context.x == "a"}}`. See [Values and Data](./security.md#values-and-data).
+- **Shell:** `{{shell:...}}` executes in a system shell and interpolates stdout. Enable with `.allowShell(true)` (or `ALLOW_SHELL=true`). Optional timeout via `.shellTimeoutMs(ms)` / `SHELL_TIMEOUT_MS`. Only shell placeholders written in the template run; see [Shell Execution Security](./security.md#shell-execution-security).
 
 ## Inline template content
 

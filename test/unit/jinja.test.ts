@@ -37,9 +37,15 @@ describe("jinja2 template syntax", () => {
 			.templateSyntax("jinja2")
 			.allowedBasePaths([process.cwd()])
 			.templateDir(process.cwd())
-			.template("{{ includePath }}")
-			.context({ includePath: "{{test/fixtures/test.txt}}" })
+			.template(
+				"{{ text }} {% raw %}{{{% endraw %}{{ path }}{% raw %}}}{% endraw %}",
+			)
+			.context({
+				text: "{{test/fixtures/test.txt}}",
+				path: "test/fixtures/test.txt",
+			})
 			.run();
+		expect(out.content).toStartWith("{{test/fixtures/test.txt}} filename:");
 		expect(out.content).toContain("Hello World");
 	});
 
@@ -215,7 +221,7 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("XY");
 	});
 
-	it("stops deep include expansion at max depth safely", async () => {
+	it("fails the run at more than ten levels of include", async () => {
 		const tmp = mkdtempSync(join("/tmp", "shotput-jinja-"));
 		try {
 			for (let i = 0; i < 12; i++) {
@@ -231,8 +237,10 @@ describe("jinja2 template syntax", () => {
 				.templateFile("f0.jinja")
 				.allowedBasePaths([tmp])
 				.run();
-			expect(out.error).toBeUndefined();
-			expect(out.content).toBe("");
+			expect(out.content).toBeUndefined();
+			expect(out.error?.message).toBe(
+				"f10.jinja:1: Maximum Jinja template composition depth (10) exceeded",
+			);
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
 		}
@@ -279,13 +287,13 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("4|3");
 	});
 
-	it("treats scalar values as single-item iterables in for loops", async () => {
+	it("gives the letters of a text in a for loop", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
 			.template("{% for v in value %}[{{ v }}]{% else %}empty{% endfor %}")
 			.context({ value: "solo" })
 			.run();
-		expect(out.content).toBe("[solo]");
+		expect(out.content).toBe("[s][o][l][o]");
 	});
 
 	it("supports include tags with trim markers", async () => {
@@ -308,13 +316,12 @@ describe("jinja2 template syntax", () => {
 		}
 	});
 
-	it("falls back from AOT and still renders control flow", async () => {
-		// Invalid JS identifier in `{% set %}` breaks AOT codegen and forces interpreter fallback.
+	it("renders control flow after a set", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
 			.template(
 				[
-					"{% set bad-name = 1 %}",
+					"{% set name = 1 %}",
 					"{% if x >= 2 %}I{% else %}O{% endif %}",
 					"{% for n in nums %}{{ n }}{% else %}E{% endfor %}",
 				].join(""),
@@ -324,13 +331,12 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("I78");
 	});
 
-	it("falls back from AOT and still supports for-else and tests", async () => {
-		// Invalid loop target name forces interpreter fallback.
+	it("supports for-else and tests", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
 			.template(
 				[
-					"{% for bad-name in nums %}X{% else %}Z{% endfor %}",
+					"{% for name in nums %}X{% else %}Z{% endfor %}",
 					"{% if value is divisibleby(3) %}D{% else %}N{% endif %}",
 				].join("|"),
 			)
@@ -354,13 +360,12 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("[NICK]");
 	});
 
-	it("uses interpreter fallback for logical and js expressions", async () => {
-		// Invalid identifier in set forces AOT compile failure.
+	it("reads brackets and logical operators", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
 			.template(
 				[
-					"{% set bad-name = 1 %}",
+					"{% set name = 1 %}",
 					"{{ (x + 1) * 2 }}",
 					"{% if enabled and (count > 1 or not blocked) %}T{% else %}F{% endif %}",
 				].join("|"),
@@ -370,13 +375,12 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("|6|T");
 	});
 
-	it("uses interpreter fallback for macro call expression invocation", async () => {
-		// Invalid identifier in set forces renderNodes/compileExpr call path.
+	it("calls a macro in an expression", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
 			.template(
 				[
-					"{% set bad-name = 1 %}",
+					"{% set name = 1 %}",
 					"{% macro shout(v) %}{{ v | upper }}{% endmacro %}",
 					"{{ shout('ok') }}",
 				].join(""),
@@ -385,23 +389,24 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("OK");
 	});
 
-	it("returns empty for non-function call expressions in fallback", async () => {
-		// Invalid identifier in set forces interpreter fallback.
+	it("refuses a call of a value that is no function", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
-			.template("{% set bad-name = 1 %}{{ user.name() }}")
+			.template("{{ user.name() }}")
 			.context({ user: { name: "nick" } })
 			.run();
-		expect(out.content).toBe("");
+		expect(out.content).toBeUndefined();
+		expect(out.error?.message).toBe(
+			"template:1: a text (user.name) cannot be called",
+		);
 	});
 
-	it("covers logical or evaluator branch in fallback mode", async () => {
-		// Invalid identifier in set forces interpreter fallback.
+	it("gives the last value of a logical or", async () => {
 		const out = await shotput()
 			.templateSyntax("jinja2")
-			.template("{% set bad-name = 1 %}{{ left or right }}|{{ a or b }}")
+			.template("{% set name = 1 %}{{ left or right }}|{{ a or b }}")
 			.context({ left: "", right: "YES", a: 0, b: "" })
 			.run();
-		expect(out.content).toBe("YES|false");
+		expect(out.content).toBe("YES|");
 	});
 });

@@ -16,6 +16,7 @@
 		"**/github/**",
 		"**/.cursor/**",
 		"test/conformance/expected.json",
+		"test/conformance/expressions.json",
 		"**/test-temp*",
 		"**/*.md"
 	]

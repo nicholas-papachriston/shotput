@@ -1,3 +1,5 @@
+import type { ShotputConfig } from "./config";
+import { holdData } from "./heldText";
 import { SecurityError } from "./security";
 
 export interface HandlerErrorOptions {
@@ -10,9 +12,11 @@ export interface HandlerErrorOptions {
 /**
  * Build standard handler error result: SecurityError -> [Security Error: ...],
  * else use options.message, or options.path for "[Error reading ${path}]".
+ * The message can name a path from a value, so it is held as data.
  * When match is empty (e.g. recursive call), operationResults is the message only.
  */
 export const handlerErrorResult = (
+	config: ShotputConfig,
 	result: string,
 	match: string,
 	remainingLength: number,
@@ -33,7 +37,8 @@ export const handlerErrorResult = (
 		msg = `[Error: ${String(error)}]`;
 	}
 
-	const operationResults = match ? result.replace(match, msg) : msg;
+	const text = holdData(config, msg);
+	const operationResults = match ? result.replace(match, () => text) : text;
 
 	return {
 		operationResults,

@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createConfig } from "../../src/config";
 
 import { SKILL_TEMPLATE, handleSkill } from "../../src/skill";
+import { setHostLookupForTests } from "../../src/webRequest";
 
 describe("handleSkill", () => {
 	let tempDir: string;
 	const originalFetch = global.fetch;
+	setHostLookupForTests(async () => [{ address: "93.184.215.14" }]);
 
 	beforeEach(async () => {
 		tempDir = `${process.cwd()}/test-temp-skill-${Date.now()}`;
@@ -60,6 +62,7 @@ See the reference files for more details.
 
 	afterEach(async () => {
 		global.fetch = originalFetch;
+		setHostLookupForTests(null);
 		try {
 			await Bun.$`rm -rf ${tempDir}`;
 		} catch {

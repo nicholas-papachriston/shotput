@@ -1,14 +1,18 @@
 import type { ShotputConfig } from "../config";
 import { getLogger } from "../logger";
 import { ParallelProcessor } from "../parallelProcessor";
+import {
+	hasRun,
+	recordTemplate,
+	outputText,
+	restoreText,
+	startRun,
+} from "../heldText";
 import { clearStatCache } from "../template";
 import { getCountFnAsync } from "../tokens";
 import type { ResultMetadataEntry, ShotputOutput } from "../types";
 import { interpolation } from "./interpolation";
-import {
-	getInterpolationMatchesWithIndices,
-	interpolationPattern,
-} from "./interpolationApply";
+import { hasPlaceholder } from "./interpolationApply";
 import {
 	createEffectiveConfig,
 	evaluateInterpolationContent,
@@ -26,10 +30,31 @@ export interface InterpolationStreamResult {
 }
 
 /**
+ * The stream itself reports a failure. A caller that reads only the stream must
+ * not get an unhandled rejection from the metadata as well.
+ */
+export function markHandled(promise: Promise<unknown>): void {
+	promise.catch(() => undefined);
+}
+
+/**
+ * The engine starts the run and records the template itself, before rules
+ * and values. Other callers pass text that nothing has been inserted into yet.
+ */
+function recordRootText(
+	content: string,
+	config: ShotputConfig,
+	depth: number,
+): string {
+	if (depth !== 0 || hasRun(config)) return content;
+	startRun(config);
+	return recordTemplate(config, content);
+}
+
+/**
  * Interpolation that yields segments in document order as each placeholder is resolved.
  * Uses ParallelProcessor (parallel flow with ordered drain). maxConcurrency=1 uses same flow via semaphore.
  * For "more matches" recursion emits the nested result as one segment.
- * Literal substitution is not applied to the stream; literalMap/literalMapPromise exposed for client-side substituteLiterals.
  * When rulesAlreadyEvaluated is true and depth is 0, skips evaluateRules (avoids redundant call when content comes from runStreamingInternal).
  * When contentFullyEvaluated is true and depth is 0, skips both evaluateRules and substituteVariables (e.g. compiled template path).
  */
@@ -40,7 +65,6 @@ export function interpolationStream(
 	depth = 0,
 	remainingLength: number = config.maxPromptLength,
 	expandingPaths: Set<string> = new Set(),
-	literalBox?: { literals: Map<string, string> },
 	mergeContext?: Record<string, unknown>,
 	rulesAlreadyEvaluated = false,
 	contentFullyEvaluated = false,
@@ -50,23 +74,19 @@ export function interpolationStream(
 	}
 	const effectiveConfig = createEffectiveConfig(config, mergeContext);
 	const contentAfterVariables = evaluateInterpolationContent(
-		content,
+		recordRootText(content, config, depth),
 		effectiveConfig,
 		depth,
 		{ rulesAlreadyEvaluated, contentFullyEvaluated },
 	);
-	const matchEntries = getInterpolationMatchesWithIndices(
-		contentAfterVariables,
-	);
-	const resolvedLiteralBox =
-		literalBox ??
-		(depth === 0 ? { literals: new Map<string, string>() } : undefined);
 	const configToUse = effectiveConfig;
 
-	if (matchEntries.length === 0) {
+	const output = (text: string) => outputText(config, text);
+
+	if (!hasPlaceholder(contentAfterVariables, config)) {
 		const stream = new ReadableStream<string>({
 			start(controller) {
-				controller.enqueue(contentAfterVariables);
+				controller.enqueue(output(contentAfterVariables));
 				controller.close();
 			},
 		});
@@ -77,7 +97,7 @@ export function interpolationStream(
 		return {
 			stream,
 			metadata: Promise.resolve(metadata),
-			literalMap: resolvedLiteralBox?.literals,
+			literalMap: new Map(),
 		};
 	}
 
@@ -90,6 +110,7 @@ export function interpolationStream(
 			rejectMetadata = reject;
 		},
 	);
+	markHandled(metadataPromise);
 	let resolveLiteralMap!: (m: Map<string, string> | undefined) => void;
 	const literalMapPromise = new Promise<Map<string, string> | undefined>(
 		(resolve) => {
@@ -118,7 +139,6 @@ export function interpolationStream(
 			undefined,
 			expandingPaths,
 			emit,
-			resolvedLiteralBox,
 		);
 		const processedContent = parallelResult.content;
 		const processedTemplate =
@@ -130,21 +150,18 @@ export function interpolationStream(
 						depth,
 					);
 		currentMetadata = mapInterpolationMetadata(parallelResult.metadata);
+		const writtenTemplate = restoreText(config, processedTemplate);
 		const usedLength = configToUse.tokenizer
-			? await getCountFnAsync(configToUse)(processedTemplate)
-			: processedTemplate.length;
+			? await getCountFnAsync(configToUse)(writtenTemplate)
+			: writtenTemplate.length;
 		finalRemainingLength = Math.max(
 			0,
 			configToUse.maxPromptLength - usedLength,
 		);
 
-		if (currentMetadata.length === 0) {
-			bufferedSegments.push(contentAfterVariables);
-		}
-
 		if (parallelResult.pendingSuffix !== undefined) {
 			const pendingSuffix = parallelResult.pendingSuffix;
-			const moreMatches = processedTemplate.match(interpolationPattern);
+			const moreMatches = hasPlaceholder(processedTemplate, config);
 			if (moreMatches && depth < maxDepth && finalRemainingLength > 0) {
 				log.info(
 					`More matches at depth ${depth}, emitting nested result as one segment`,
@@ -155,6 +172,7 @@ export function interpolationStream(
 				}
 				const inclusionBase = resolveNestedInclusionBase(
 					processedTemplate,
+					config,
 					currentMetadata,
 					basePath,
 				);
@@ -166,9 +184,8 @@ export function interpolationStream(
 						depth + 1,
 						finalRemainingLength,
 						expandingPaths,
-						resolvedLiteralBox,
 					);
-					controller.enqueue(nested.processedTemplate);
+					controller.enqueue(output(nested.processedTemplate));
 					currentMetadata = [
 						...currentMetadata,
 						...(nested.resultMetadata ?? []),
@@ -179,16 +196,18 @@ export function interpolationStream(
 						expandingPaths.delete(p);
 					}
 				}
+			} else if (processedTemplate !== processedContent) {
+				// Rules and variables of included text are evaluated in the whole.
+				controller.enqueue(output(processedTemplate));
 			} else {
 				for (const segment of bufferedSegments) {
-					controller.enqueue(segment);
+					controller.enqueue(output(segment));
 				}
-				controller.enqueue(pendingSuffix);
+				controller.enqueue(output(pendingSuffix));
 			}
 		} else {
-			for (const segment of bufferedSegments) {
-				controller.enqueue(segment);
-			}
+			// Nothing was planned, so the text is as it was.
+			controller.enqueue(output(contentAfterVariables));
 		}
 
 		return { currentMetadata };
@@ -209,7 +228,7 @@ export function interpolationStream(
 								okfDocuments: m.okfDocuments,
 							})),
 						});
-						resolveLiteralMap(resolvedLiteralBox?.literals);
+						resolveLiteralMap(new Map());
 						controller.close();
 					})
 					.catch((err) => {

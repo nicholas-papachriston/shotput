@@ -23,13 +23,13 @@ Each setter returns a new instance:
 | `.debug(v)` | `boolean` | `false` | Enable debug output |
 | `.debugFile(v)` | `string` | `"./templates/template_debug.txt"` | Debug output file path |
 | `.maxPromptLength(v)` | `number` | `100000` | Maximum output length in characters (or tokens when `tokenizer` is set) |
-| `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed base paths for file access |
+| `.allowedBasePaths(v)` | `string[]` | `[process.cwd()]` | Allowed folders for file access, by whole names |
 | `.allowHttp(v)` | `boolean` | `true` | Allow HTTP/HTTPS requests |
-| `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP domains (empty = all allowed) |
+| `.allowedDomains(v)` | `string[]` | `[]` | Allowed HTTP hosts (empty = all public hosts); see [Domain Whitelisting](./security.md#domain-whitelisting) |
 | `.httpTimeout(v)` | `number` | `30000` | HTTP request timeout in milliseconds |
 | `.httpStreamThresholdBytes(v)` | `number` | `1048576` | Byte threshold above which HTTP responses stream |
 | `.allowFunctions(v)` | `boolean` | `false` | Allow custom function execution |
-| `.allowedFunctionPaths(v)` | `string[]` | `[]` | Allowed paths for function execution |
+| `.allowedFunctionPaths(v)` | `string[]` | `[]` | Allowed files and folders for function execution, by whole names |
 | `.skillsDir(v)` | `string` | `"./skills"` | Local skills directory |
 | `.allowRemoteSkills(v)` | `boolean` | `false` | Allow loading skills from GitHub |
 | `.allowedSkillSources(v)` | `string[]` | `["anthropics/skills"]` | Allowed remote skill sources |
@@ -139,7 +139,18 @@ Use a format prefix to parse and expand the file as structured content in the te
 
 Use Jinja syntax for the main template by setting `templateSyntax("jinja2")` or by using a template file with extension `.jinja`, `.jinja2`, or `.j2`.
 
-Supported tags include `if/elif/else`, `for/else`, `set`, `with`, `macro`, `raw`, and `include`.
+Supported tags include `if/elif/else`, `for/else`, `for ... if`, `break`, `continue`, `set` (also as a block), `with`, `macro`, `call`, `filter`, `raw`, `include`, `extends`, `block`, `import`, and `from`. A `-` inside a delimiter removes the white space on that side.
+
+Names follow Jinja2: `if` has no scope of its own, `for` and `with` have one, and `namespace(...)` holds values that a loop changes. A name comes from the context. JavaScript globals such as `Math` or `JSON`, arrow functions and template strings are not part of the expression syntax: compute such a value in your own code and pass it in the context.
+
+`{% extends "base.jinja" %}` and `{% include "part.jinja" %}` take the name of a file in quotes. The path begins at the folder of the file that names it, and `allowedBasePaths` applies to each file on each run.
+
+- **Blocks:** `super()` is the block of the parent, `super.super()` the one above it, and `self.name()` prints a block again. A block does not see the loop around it unless its tag says `scoped`, and a `set` inside it stays there. A `required` block must come from a child.
+- **Child templates:** text before `extends` is printed. After it, only blocks print, and `set` and `macro` still count. `extends` cannot stand inside another tag.
+- **Included files:** an included file can have blocks of its own, but it cannot extend another file.
+- **Imports:** `{% import "forms.jinja" as forms %}` and `{% from "forms.jinja" import field as f %}` give the macros and the names that a file sets at its top, but not names that begin with `_` or that the file imports itself. The file does not see the context, and it runs once for all its imports. With `with context` at the end of the tag, it sees the names at that place and runs at each import. Its own text is not printed. A name that the file does not set is an error.
+- **Limits:** ten levels each of `extends`, `include` and `import`, and 1,000 insertions in one template. A file that inserts itself is an error. Errors name the file and the line.
+- **Other files need a run:** `compileShotputTemplate` and `{{jinja:path}}` do not support `extends`, `import` and `from`.
 
 ### Programmatic helpers
 

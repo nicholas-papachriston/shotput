@@ -6,12 +6,18 @@ import type {
 } from "../sources/plugins";
 import type { DbPluginOptions } from "./options";
 import { resolveRedis } from "./redis";
-import { resolveSqlite } from "./sqlite";
+import { SQLITE_PREFIX, resolveSqlite } from "./sqlite";
 
-const SQLITE_PREFIX = "sqlite://";
 const REDIS_PREFIX = "redis://";
 
 const DEFAULT_ESTIMATE_LENGTH = 1024;
+
+const dbPlugins = new WeakSet<SourcePlugin>();
+
+/** True when the sqlite source is registered. */
+export function isSqliteEnabled(config: ShotputConfig): boolean {
+	return (config.customSources ?? []).some((plugin) => dbPlugins.has(plugin));
+}
 
 /**
  * Create the db SourcePlugin: resolves {{sqlite://path/query:SQL}} and
@@ -21,10 +27,15 @@ const DEFAULT_ESTIMATE_LENGTH = 1024;
  * verified with Bun.password.verify(password, hash) before connecting.
  */
 export function createDbPlugin(options?: DbPluginOptions): SourcePlugin {
+	const plugin = dbPlugin(options);
+	dbPlugins.add(plugin);
+	return plugin;
+}
+
+function dbPlugin(options?: DbPluginOptions): SourcePlugin {
 	return {
 		name: "db",
-		// true so content is inlined; sync shotput() does not substitute literal placeholders
-		canContainTemplates: true,
+		canContainTemplates: false,
 		matches: (rawPath: string) =>
 			rawPath.startsWith(SQLITE_PREFIX) || rawPath.startsWith(REDIS_PREFIX),
 

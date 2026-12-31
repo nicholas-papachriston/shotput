@@ -1,6 +1,6 @@
 {
 	"name": "shotput-js",
-	"version": "1.6.0",
+	"version": "2.0.0",
 	"description": "Zero dependency plug-and-play templating for Bun",
 	"keywords": [
 		"bun",
@@ -40,10 +40,10 @@
 		"test:integration": "bun test test/integration && bun run clean:temp",
 		"test:watch": "bun test --watch && bun run clean:temp",
 		"test:coverage": "bun test --coverage && bun run clean:temp",
-		"test:conformance": "SHOTPUT_CONFORMANCE_STRICT=1 bun test test/conformance/run-conformance.test.ts",
+		"test:conformance": "SHOTPUT_CONFORMANCE_STRICT=1 bun test test/conformance",
 		"examples": "bun run examples/index.ts",
 		"benchmark": "bun run examples/benchmark/run-all.ts",
-		"conformance:generate": "uv run test/conformance/jinja2_render.py",
+		"conformance:generate": "uv run test/conformance/jinja2_render.py && uv run test/conformance/jinja2_expressions.py",
 		"fix": "oxfmt && oxlint --fix .",
 		"lint": "oxfmt && oxlint --fix . && oxfmt --check && oxlint .",
 		"audit": "bun audit",
