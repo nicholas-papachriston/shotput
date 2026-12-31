@@ -227,10 +227,10 @@ export function readPath(target: unknown, path: unknown): unknown {
 	return value;
 }
 
-/** `ns.key = value`. A blocked key is refused before the run. */
 /** A template sets keys only on these, never on the data of the caller. */
 const namespaces = new WeakSet<Dict>();
 
+/** `ns.key = value`. A blocked key is refused before the run. */
 export function writeKey(target: unknown, key: string, value: unknown): void {
 	if (!isDict(target) || !namespaces.has(target)) {
 		throw new JinjaValueError(`"${key}" can only be set on a namespace()`);
@@ -421,14 +421,20 @@ function joinOrRepeat(op: MathOp, left: unknown, right: unknown): unknown {
 	return before === undefined ? undefined : repeat(right, argCount(before));
 }
 
-/** Rounds down, and the rest has the sign of the right side, as in Python. */
 /** By the rest, as in Python: 5 // 0.1 is 49, because 0.1 is a bit more. */
 function floorDivide(a: number, b: number): number {
 	const rest = a % b;
-	const whole = Math.round((a - rest) / b);
-	return rest !== 0 && rest < 0 !== b < 0 ? whole - 1 : whole;
+	const isBelow = rest !== 0 && rest < 0 !== b < 0;
+	if (Number.isInteger(a) && Number.isInteger(b)) {
+		// `a - rest` can need more digits than a number has.
+		return Number(BigInt(a) / BigInt(b) - (isBelow ? 1n : 0n));
+	}
+	const near = (a - rest) / b - (isBelow ? 1 : 0);
+	const down = Math.floor(near);
+	return near - down > 0.5 ? down + 1 : down;
 }
 
+/** Rounds down, and the rest has the sign of the right side, as in Python. */
 function calculate(op: MathOp, a: number, b: number): number {
 	if (b === 0 && (op === "/" || op === "//" || op === "%")) {
 		throw new JinjaValueError("A number cannot be divided by zero");

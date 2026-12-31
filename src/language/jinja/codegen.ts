@@ -51,10 +51,10 @@ type JinjaNode =
 			body: JinjaAstNode[];
 			elseBody: JinjaAstNode[];
 	  }
-	| { kind: "set"; target: SetTarget; expr: Expression }
+	| { kind: "set"; targets: SetTarget[]; expr: Expression }
 	| {
 			kind: "setBlock";
-			name: string;
+			target: SetTarget;
 			filters: FilterCall[];
 			body: JinjaAstNode[];
 	  }
@@ -372,6 +372,10 @@ function importedNames({ alias, names }: JinjaImport): string[] {
 	return alias === undefined ? names.map((name) => name.alias) : [alias];
 }
 
+const targetsOf = (
+	node: Extract<JinjaAstNode, { kind: "set" | "setBlock" }>,
+): SetTarget[] => (node.kind === "set" ? node.targets : [node.target]);
+
 /**
  * Collect all Jinja variable names assigned (`set`, `setBlock`, `macro`, `import`) in
  * the current Jinja scope — recursing into `if`/`elif`/`else` (which do NOT
@@ -385,12 +389,11 @@ function collectScopeAssignedNames(
 	for (const node of nodes) {
 		switch (node.kind) {
 			case "set":
-				if (node.target.kind === "key") break;
-				for (const name of node.target.names) {
-					if (!out.has(name)) out.set(name, node.at);
+			case "setBlock":
+				for (const { kind, name } of targetsOf(node)) {
+					if (kind === "name" && !out.has(name)) out.set(name, node.at);
 				}
 				break;
-			case "setBlock":
 			case "macro":
 				if (!out.has(node.name)) out.set(node.name, node.at);
 				break;
@@ -452,12 +455,17 @@ const targetReferencesLoop = (target: SetTarget): boolean =>
 const paramsReferenceLoop = (params: Parameter[]): boolean =>
 	params.some((param) => usesLoop(param.default));
 
+const caughtReferencesLoop = (
+	node: Extract<JinjaAstNode, { kind: "setBlock" | "filter" }>,
+): boolean =>
+	filtersReferenceLoop(node.filters) || nodesReferenceLoop(node.body);
+
 function nodeReferencesLoop(node: JinjaAstNode): boolean {
 	switch (node.kind) {
 		case "output":
 			return usesLoop(node.expr);
 		case "set":
-			return usesLoop(node.expr) || targetReferencesLoop(node.target);
+			return usesLoop(node.expr) || node.targets.some(targetReferencesLoop);
 		case "if":
 			return (
 				node.branches.some(
@@ -475,10 +483,9 @@ function nodeReferencesLoop(node: JinjaAstNode): boolean {
 				nodesReferenceLoop(node.body)
 			);
 		case "setBlock":
+			return targetReferencesLoop(node.target) || caughtReferencesLoop(node);
 		case "filter":
-			return (
-				filtersReferenceLoop(node.filters) || nodesReferenceLoop(node.body)
-			);
+			return caughtReferencesLoop(node);
 		case "call":
 			return usesLoop(node.callee) || nodesReferenceLoop(node.body);
 		case "macro":
@@ -557,27 +564,31 @@ function emitImportNode(node: JinjaImport, ctx: EmitCtx): void {
 	for (const name of importedNames(node)) noteName(name, ctx, "delete");
 }
 
+function emitTarget(target: SetTarget, value: string, ctx: EmitCtx): void {
+	if (target.kind === "name") {
+		bindScopeVar(target.name, value, ctx);
+		return;
+	}
+	const { key } = target;
+	atPlace(() => checkName(key), ctx);
+	const owner = emitExpr(target.owner, ctx);
+	ctx.parts.push(`__setKey(${owner},${JSON.stringify(key)},${value});`);
+}
+
 function emitSetNode(
-	{ target, expr }: Extract<JinjaAstNode, { kind: "set" }>,
+	{ targets, expr }: Extract<JinjaAstNode, { kind: "set" }>,
 	ctx: EmitCtx,
 ): void {
 	const value = emitExpr(expr, ctx);
-	if (target.kind === "key") {
-		const { key } = target;
-		atPlace(() => checkName(key), ctx);
-		const owner = emitExpr(target.owner, ctx);
-		ctx.parts.push(`__setKey(${owner},${JSON.stringify(key)},${value});`);
-		return;
-	}
-	const [name, ...others] = target.names;
-	if (name !== undefined && others.length === 0) {
-		bindScopeVar(name, value, ctx);
+	const [target, ...others] = targets;
+	if (target !== undefined && others.length === 0) {
+		emitTarget(target, value, ctx);
 		return;
 	}
 	const items = nextVar(ctx);
 	ctx.parts.push(`const ${items}=__toArray(${value});`);
-	for (const [i, each] of target.names.entries()) {
-		bindScopeVar(each, `${items}[${i}]`, ctx);
+	for (const [i, each] of targets.entries()) {
+		emitTarget(each, `${items}[${i}]`, ctx);
 	}
 }
 
@@ -596,7 +607,7 @@ function emitSetBlockNode(
 			? emitFilterChain(inner.out, node.filters, ctx)
 			: inner.out;
 	ctx.parts.push(`const ${valVar}=${filtered};`);
-	bindScopeVar(node.name, valVar, ctx);
+	emitTarget(node.target, valVar, ctx);
 }
 
 function emitTargetBindings(

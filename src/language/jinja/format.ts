@@ -28,10 +28,14 @@ export function checkDigits(digits: number): number {
 	throw new JinjaValueError(`A number can have at most ${MAX_DIGITS} digits`);
 }
 
-/**
- * A number of 0 or more with so many decimals. Half goes to the even digit, as
- * in Python; `toFixed` would go up.
- */
+/** With this many digits more, a text shows if a number is a half. */
+const MORE_DIGITS = 40;
+
+/** Half goes to the even digit, as in Python; JavaScript goes up. */
+const isHalfToEven = (down: string, rest: string): boolean =>
+	/^\.?50*$/.test(rest) && /[02468]$/.test(down);
+
+/** A number of 0 or more with so many decimals */
 export function fixed(value: number, decimals: number): string {
 	const digits = checkDigits(decimals);
 	if (value >= 1e21) {
@@ -39,11 +43,22 @@ export function fixed(value: number, decimals: number): string {
 		return BigInt(value) + zeros;
 	}
 	const up = value.toFixed(digits);
-	const exact = value.toFixed(Math.min(MAX_DIGITS, digits + 40));
-	const cut = exact.length - Math.min(MAX_DIGITS, digits + 40) + digits;
-	const isHalf = /^\.?50*$/.test(exact.slice(cut));
+	const more = Math.min(MAX_DIGITS, digits + MORE_DIGITS);
+	const exact = value.toFixed(more);
+	const cut = exact.length - more + digits;
 	const down = exact.slice(0, digits === 0 ? cut - 1 : cut);
-	return isHalf && /[02468]$/.test(down) ? down : up;
+	return isHalfToEven(down, exact.slice(cut)) ? down : up;
+}
+
+/** A number of 0 or more with one digit, so many decimals and an exponent */
+function scientific(value: number, decimals: number): string {
+	const digits = checkDigits(decimals);
+	const more = Math.min(MAX_DIGITS, digits + MORE_DIGITS);
+	const [exact = "", power] = value.toExponential(more).split("e");
+	const down = exact.slice(0, digits === 0 ? 1 : digits + 2);
+	return isHalfToEven(down, exact.slice(down.length))
+		? `${down}e${power}`
+		: value.toExponential(digits);
 }
 
 /** The exponent has a sign and at least two digits. */
@@ -55,7 +70,7 @@ const withoutZeros = (text: string): string =>
 
 function general(value: number, { precision, alternate }: Style): string {
 	const digits = checkDigits(precision ?? 6) || 1;
-	const wide = value.toExponential(digits - 1);
+	const wide = scientific(value, digits - 1);
 	const exponent = Number(wide.split("e")[1]);
 	const text =
 		exponent < -4 || exponent >= digits
@@ -90,10 +105,7 @@ function digitsOf(value: number, style: Style): string {
 		case "f":
 			return withPoint(fixed(value, precision), style);
 		case "e":
-			return withPoint(
-				withExponent(value.toExponential(checkDigits(precision))),
-				style,
-			);
+			return withPoint(withExponent(scientific(value, precision)), style);
 		case "g":
 			return withPoint(general(value, style), style);
 		case "":

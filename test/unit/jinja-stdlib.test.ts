@@ -156,6 +156,8 @@ describe("arguments", () => {
 		["{{ '%x' % 1.5 }}", '"x" needs a whole number'],
 		["{{ '{:d}'.format(1.5) }}", '"d" needs a whole number'],
 		["{{ '%.101f' % 1 }}", "A number can have at most 100 digits"],
+		["{{ '%.101d' % 1 }}", "A number can have at most 100 digits"],
+		["{{ '%.101e' % 1 }}", "A number can have at most 100 digits"],
 		["{{ 1|round(101) }}", "A number can have at most 100 digits"],
 		["{{ 1|round(-101, 'ceil') }}", "A number can have at most 100 digits"],
 		["{{ huge|round(100, 'floor') }}", "This number is too large to round"],
@@ -179,6 +181,19 @@ it("writes all digits of a large number", async () => {
 	expect(await text("{{ '%.1f' % 1e22 }}")).toBe("10000000000000000000000.0");
 });
 
+it("refuses a width before it puts that many zeros in groups", async () => {
+	const times: number[] = [];
+	for (let i = 0; i < 3; i++) {
+		const start = performance.now();
+		expect(await message("{{ '{:099999999,}'.format(1) }}")).toBe(
+			"template:1: A text or list can have at most 1000000 parts here",
+		);
+		times.push(performance.now() - start);
+	}
+	// Without the check first, each run makes 25 million groups.
+	expect(Math.min(...times)).toBeLessThan(100);
+});
+
 describe("set writes a key only on a namespace", () => {
 	it.each([
 		"{% set u.a = 7 %}",
@@ -186,12 +201,38 @@ describe("set writes a key only on a namespace", () => {
 		"{% set d = dict(a=1) %}{% set d.a = 7 %}",
 		"{% for x in [1] %}{% set loop.a = 7 %}{% endfor %}",
 		"{% set d = namespace(u=u).u %}{% set d.a = 7 %}",
+		"{% set b, u.a = 6, 7 %}",
+		"{% set u.a %}7{% endset %}",
 	])("%s", async (template) => {
 		const context = { u: { a: 1 } };
 		expect(await message(template, context)).toBe(
 			'template:1: "a" can only be set on a namespace()',
 		);
 		expect(context).toEqual({ u: { a: 1 } });
+	});
+
+	it("a block sets one name or key", async () => {
+		const template = "{% set n = namespace() %}{% set n.a, b %}7{% endset %}";
+		expect(await message(template)).toBe(
+			"template:1: A block set needs one name",
+		);
+	});
+
+	it("names the key in an error about a block", async () => {
+		const template =
+			"{% set n = namespace() %}{% set n.a %}{% raw %}{{shell:date}}{% endraw %}{% endset %}";
+		const { error } = await shotput()
+			.templateSyntax("jinja2")
+			.template(template)
+			.allowShell(true)
+			.run();
+		expect(error?.message).toContain('inside the block set "n.a"');
+	});
+
+	it("a block finds its namespace in loop", async () => {
+		const template =
+			"{% for n in [ns, 1] %}{% if n == 1 %}{% set loop.previtem.a %}9{% endset %}{% endif %}{% endfor %}{{ ns.a }}";
+		expect(await text(`{% set ns = namespace() %}${template}`)).toBe("9");
 	});
 
 	it("keeps the data that a namespace is made of", async () => {
