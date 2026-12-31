@@ -9,10 +9,12 @@ import {
 	spyOn,
 } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TLSSocket } from "node:tls";
 import { gzipSync } from "node:zlib";
 import type { ShotputOverrides } from "../../src/builder/base";
 import { createConfig } from "../../src/config";
@@ -625,12 +627,44 @@ describe("requestAddress", () => {
 		);
 		expect(names).toEqual(["right.test"]);
 		names.length = 0;
-		const fresh = { headers: { connection: "close" }, keepalive: false };
-		expect((await ask("right.test.", "/", fresh)).status).toBe(200);
+		expect((await ask("right.test.")).status).toBe(200);
 		expect(names).toEqual(["right.test"]);
 		expect(await (await ask("me:pw@right.test")).text()).toBe(
 			`right.test:${base} Basic ${btoa("me:pw")}`,
 		);
+	});
+
+	it("never uses the connection of another request", async () => {
+		const ports: unknown[] = [];
+		const plain = createHttpServer((request, response) => {
+			ports.push(request.socket.remotePort);
+			response.end("page");
+		});
+		await new Promise<void>((done) => plain.listen(0, "127.0.0.1", done));
+		const { port } = plain.address() as AddressInfo;
+		const onConnect = (socket: TLSSocket) => secure.push(socket.remotePort);
+		const secure: unknown[] = [];
+		server.on("secureConnection", onConnect);
+		const hosts = [
+			"right.test",
+			"right.test",
+			"a:1@right.test",
+			"b:2@right.test",
+		];
+		try {
+			for (const host of [...hosts, "other.test"]) {
+				const url = new URL(`http://${host}:${port}/`);
+				await (await requestAddress(url, "127.0.0.1")).text();
+			}
+			for (const host of hosts) {
+				await (await ask(host, "/", { keepalive: true })).text();
+			}
+		} finally {
+			server.off("secureConnection", onConnect);
+			plain.close();
+		}
+		expect(new Set(ports).size).toBe(5);
+		expect(new Set(secure).size).toBe(4);
 	});
 
 	it("needs a certificate for the name, also after a right one", async () => {
