@@ -36,12 +36,14 @@ export class JinjaTemplateError extends Error {
 export type TemplateToken =
 	| { type: "text"; value: string }
 	| { type: "live"; value: string }
-	| { type: "output"; expr: string; at: Place }
+	/** `line` is where the text of the tag begins. */
+	| { type: "output"; expr: string; at: Place; line: number }
 	| {
 			type: "statement";
 			tag: string;
 			payload: string;
 			at: Place;
+			line: number;
 			/** The file of an `import` or `from` tag */
 			module?: ModuleSource;
 	  }
@@ -140,6 +142,38 @@ function lineCounter(template: string): (position: number) => number {
 	};
 }
 
+/** A placeholder outside of a raw block; no expression begins like this. */
+const PLACEHOLDER_START = /\s*(?:[a-zA-Z_]\w*:|[./~$@])/y;
+
+/** A kind such as `shell:`, or a path */
+export const isPlaceholder = (text: string): boolean =>
+	/^\s*(?:[a-zA-Z_]\w*:|(?:\.{0,2}|~)\/)/.test(text);
+
+const TAG_PART = /'(?:[^'\\]|\\[^])*'|"(?:[^"\\]|\\[^])*"|[[{(]|[\]})]|%\}/g;
+
+/**
+ * Where a tag ends. The end does not count inside quotes and brackets. When
+ * they stay open, the first end counts, and reading the tag gives the error.
+ */
+function findTagEnd(template: string, start: number, close: string): number {
+	const first = template.indexOf(close, start);
+	if (first === -1) return -1;
+	PLACEHOLDER_START.lastIndex = start;
+	if (PLACEHOLDER_START.test(template)) return first;
+	let depth = 0;
+	TAG_PART.lastIndex = start;
+	for (;;) {
+		const match = TAG_PART.exec(template);
+		if (match === null) return first;
+		const [part] = match;
+		const isEnd = template.startsWith(close, match.index);
+		if (isEnd && depth === 0) return match.index;
+		if ("[{(".includes(part)) depth++;
+		else if ("]})".includes(part)) depth--;
+		if (depth < 0) return first;
+	}
+}
+
 export function lexTemplate(
 	template: string,
 	unit: TemplateUnit = { name: "template", included: false },
@@ -169,7 +203,10 @@ export function lexTemplate(
 		}
 
 		const closeDelim = next === 35 ? "#}" : next === 123 ? "}}" : "%}";
-		const end = template.indexOf(closeDelim, braceIdx + 2);
+		const end =
+			next === 35
+				? template.indexOf(closeDelim, braceIdx + 2)
+				: findTagEnd(template, braceIdx + 2, closeDelim);
 		if (end === -1) {
 			textStart = braceIdx;
 			cursor = len;
@@ -187,16 +224,23 @@ export function lexTemplate(
 			cursor = trimRight ? skipLeadingSpace(template, afterClose) : afterClose;
 			textStart = cursor;
 		} else if (next === 123) {
+			const line = lineAt(braceIdx);
 			tokens.push({
 				type: "output",
 				expr: template.slice(innerStart, innerEnd).trim(),
-				at: { unit, line: lineAt(braceIdx) },
+				at: { unit, line },
+				line: lineAt(skipLeadingSpace(template, innerStart)),
 			});
 			cursor = trimRight ? skipLeadingSpace(template, afterClose) : afterClose;
 			textStart = cursor;
 		} else {
 			const stmtInner = template.slice(innerStart, innerEnd).trim();
 			const { tag, payload } = parseTagAndPayload(stmtInner);
+			const line = lineAt(braceIdx);
+			const payloadStart =
+				skipLeadingSpace(template, innerStart) +
+				stmtInner.length -
+				payload.length;
 			if (tag === "raw") {
 				cursor = lexRawBlock(template, afterClose, trimRight, tokens);
 				textStart = cursor;
@@ -205,7 +249,8 @@ export function lexTemplate(
 					type: "statement",
 					tag,
 					payload,
-					at: { unit, line: lineAt(braceIdx) },
+					at: { unit, line },
+					line: lineAt(payloadStart),
 				});
 				cursor = trimRight
 					? skipLeadingSpace(template, afterClose)

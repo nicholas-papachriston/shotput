@@ -1,15 +1,30 @@
 import { type Refusal, inCaughtTextRefusal } from "../../heldText";
-import { findBlockCalls, isBlockCall } from "./blockCalls";
+import type {
+	Expression,
+	FilterCall,
+	Parameter,
+	SetTarget,
+} from "./expression";
+import { ExpressionError } from "./expression";
+import {
+	type BlockCall,
+	EXPRESSION_HELPERS,
+	blockCallOf,
+	expressionCode,
+	filterCode,
+	checkName,
+} from "./expressionCode";
 import type { ImportTag, ModuleSource } from "./imports";
 import { JinjaTemplateError, type Place, type TemplateUnit } from "./lexer";
+import { makeLoopContext } from "./scope";
 import {
-	createNamespace,
-	isBlockedProp,
-	makeLoopContext,
-	rewriteIdentifiersForScope,
-	safePropGet,
-	safeScopeGet,
-} from "./scope";
+	JinjaValueError,
+	isBlockedKey,
+	itemsOf,
+	makeMacro,
+	textOf,
+	writeKey,
+} from "./values";
 
 /** What the output holds for the parts that a run keeps apart. */
 export interface HeldOutput {
@@ -19,56 +34,55 @@ export interface HeldOutput {
 	value(text: string): string;
 }
 
-export interface JinjaMacroParam {
-	name: string;
-	defaultExpr?: string;
-}
-
 type JinjaNode =
 	| { kind: "text"; value: string }
 	| { kind: "live"; value: string }
-	| { kind: "output"; expr: string }
+	/** `direct`: a block call alone, so its text is no value */
+	| { kind: "output"; expr: Expression; direct: boolean }
 	| {
 			kind: "if";
-			branches: Array<{ cond: string; body: JinjaAstNode[] }>;
+			branches: Array<{
+				cond: Expression;
+				at: Place;
+				body: JinjaAstNode[];
+			}>;
 			elseBody: JinjaAstNode[];
 	  }
 	| {
 			kind: "for";
 			targets: string[];
-			iterableExpr: string;
-			filterExpr?: string;
+			iterable: Expression;
+			filter?: Expression;
 			body: JinjaAstNode[];
 			elseBody: JinjaAstNode[];
 	  }
-	| { kind: "set"; name: string; expr: string }
-	| { kind: "setAttr"; target: string; prop: string; expr: string }
+	| { kind: "set"; target: SetTarget; expr: Expression }
 	| {
 			kind: "setBlock";
 			name: string;
-			filters: Array<{ name: string; args: string[] }>;
+			filters: FilterCall[];
 			body: JinjaAstNode[];
 	  }
 	| {
 			kind: "with";
-			assignments: Array<{ name: string; expr: string }>;
+			assignments: Array<{ name: string; value: Expression }>;
 			body: JinjaAstNode[];
 	  }
 	| {
 			kind: "macro";
 			name: string;
-			params: JinjaMacroParam[];
+			params: Parameter[];
 			body: JinjaAstNode[];
 	  }
 	| {
 			kind: "call";
-			calleeExpr: string;
+			callee: Expression;
 			callerParams: string[];
 			body: JinjaAstNode[];
 	  }
 	| {
 			kind: "filter";
-			filters: Array<{ name: string; args: string[] }>;
+			filters: FilterCall[];
 			body: JinjaAstNode[];
 	  }
 	| { kind: "break" }
@@ -108,16 +122,19 @@ export interface LinkedFiles {
 export interface LinkedTemplate extends LinkedFiles {
 	/** All imported files, also those that an imported file imports */
 	modules: Map<ModuleSource, LinkedFiles>;
-	/** An expression that cannot be compiled is an error */
-	strict: boolean;
 }
 
+/** The filters and tests; a name that is not there is an error. */
 export interface CodegenHelpers {
-	isTruthy: (value: unknown) => boolean;
-	toArray: (value: unknown) => unknown[];
-	applyFilter: (name: string, value: unknown, args: unknown[]) => unknown;
+	hasFilter: (name: string) => boolean;
+	hasTest: (name: string) => boolean;
+	applyFilter: (
+		name: string,
+		value: unknown,
+		args: unknown[],
+		named?: Record<string, unknown>,
+	) => unknown;
 	applyTest: (name: string, value: unknown, args: unknown[]) => boolean;
-	compileExprToJs: (expr: string) => string;
 }
 
 /** One use of a block body. Uses that are the same share a function. */
@@ -156,6 +173,8 @@ interface EmitCtx {
 	at: Place | undefined;
 	/** The shell and sqlite placeholders; the code names them by number. */
 	live: string[];
+	/** Where the statements stand; the code names them by number. */
+	places: Place[];
 	/** The JS variable that takes the text. */
 	out: string;
 	/** The text goes to an expression first, not straight to the output. */
@@ -173,62 +192,45 @@ function nextVar(ctx: EmitCtx): string {
 	return `__v${ctx.varCounter++}`;
 }
 
-const VALID_IDENT_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
+const VALID_IDENT_RE = /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u;
 
 function assertValidIdent(name: string, ctx: EmitCtx, at = ctx.at): void {
-	if (VALID_IDENT_RE.test(name)) return;
-	const message = `Invalid Jinja identifier: ${name}`;
-	throw ctx.shared.template.strict
-		? new JinjaTemplateError(message, at)
-		: new Error(message);
+	if (VALID_IDENT_RE.test(name) && !isBlockedKey(name)) return;
+	throw new JinjaTemplateError(`Invalid Jinja identifier: ${name}`, at);
 }
 
 function nextLocal(ctx: EmitCtx): string {
 	return `__l${ctx.varCounter++}`;
 }
 
-function emitExpr(expr: string, ctx: EmitCtx): string {
-	const { text, locals } = replaceBlockCalls(expr, ctx);
-	const rawJs = ctx.helpers.compileExprToJs(text);
-	const js = rewriteIdentifiersForScope(rawJs, locals);
-	if (ctx.shared.template.strict) assertExpression(js, expr, ctx);
-	return js;
-}
-
-function assertExpression(js: string, expr: string, ctx: EmitCtx): void {
+/** Mistakes that only the code shows, such as a filter that does not exist */
+function atPlace<T>(emit: () => T, ctx: EmitCtx): T {
 	try {
-		new Function(`"use strict";let __last;return (${js}\n);`);
-	} catch {
-		throw new JinjaTemplateError(
-			`This expression cannot be read: ${expr}`,
-			ctx.at,
-		);
+		return emit();
+	} catch (error) {
+		if (!(error instanceof ExpressionError)) throw error;
+		throw new JinjaTemplateError(error.message, ctx.at);
 	}
 }
 
-/**
- * Give each block call in an expression a name that the expression does not
- * have. The text of the block is a value there, so it is caught.
- */
-function replaceBlockCalls(
-	expr: string,
-	ctx: EmitCtx,
-): { text: string; locals: Map<string, string> } {
-	const calls = findBlockCalls(expr);
-	if (calls.length === 0) return { text: expr, locals: ctx.locals };
-	let prefix = "__block";
-	while (expr.includes(prefix)) prefix += "_";
-	const locals = new Map(ctx.locals);
-	let text = "";
-	let last = 0;
-	for (const [i, { start, end, name, up }] of calls.entries()) {
-		const js = emitBlockCall(name, up, true, ctx);
-		if (js === undefined) continue;
-		locals.set(`${prefix}${i}`, `(()=>${js})`);
-		text += `${expr.slice(last, start)}${prefix}${i}()`;
-		last = end;
-	}
-	return { text: text + expr.slice(last), locals };
+/** The text of a block is a value in an expression, so it is caught. */
+function codeContext(ctx: EmitCtx) {
+	const { locals, helpers } = ctx;
+	return {
+		locals,
+		hasFilter: helpers.hasFilter,
+		hasTest: helpers.hasTest,
+		blockCall: (call: BlockCall) => emitBlockCall(call, true, ctx),
+	};
+}
+
+function emitExpr(expr: Expression, ctx: EmitCtx): string {
+	return atPlace(() => expressionCode(expr, codeContext(ctx)), ctx);
+}
+
+/** An error in the run names the statement that `__at` holds. */
+function placeCode(ctx: EmitCtx, at = ctx.at): string {
+	return at === undefined ? "" : `__at=${ctx.places.push(at) - 1}`;
 }
 
 const fail = (message: string, at?: Place): string =>
@@ -240,8 +242,7 @@ function blocksHere(ctx: EmitCtx): JinjaBlocks | undefined {
 
 /** The code for `super()` or `self.name()`; undefined for an ordinary name. */
 function emitBlockCall(
-	name: string | undefined,
-	up: number,
+	{ name, up }: BlockCall,
 	caught: boolean,
 	ctx: EmitCtx,
 ): string | undefined {
@@ -316,12 +317,12 @@ function emitBlockUse(use: BlockUse, topCtx: EmitCtx): void {
 	}
 	const endless = fail(`The block "${body.name}" calls itself`, body.at);
 	ctx.parts.push(
-		`function ${use.fn}(${params.join(",")}){if(++__depth>${MAX_BLOCK_CALLS})${endless};let ${ctx.out}='';try{`,
+		`function ${use.fn}(${params.join(",")}){if(++__depth>${MAX_BLOCK_CALLS})${endless};let ${ctx.out}='';const __from=__at;try{`,
 	);
 	hoistScopeVars(body.body, ctx);
 	emitNodes(body.body, ctx);
 	syncCounter(topCtx, ctx);
-	ctx.parts.push(`return ${ctx.out};}finally{__depth--;}}`);
+	ctx.parts.push(`__at=__from;return ${ctx.out};}finally{__depth--;}}`);
 }
 
 function childCtx(ctx: EmitCtx): EmitCtx {
@@ -332,6 +333,7 @@ function childCtx(ctx: EmitCtx): EmitCtx {
 		dropped: ctx.dropped,
 		at: ctx.at,
 		live: ctx.live,
+		places: ctx.places,
 		out: ctx.out,
 		caught: ctx.caught,
 		locals: new Map(ctx.locals),
@@ -356,7 +358,7 @@ function caughtCtx(ctx: EmitCtx): EmitCtx {
 
 /** Caught text stays as it is: the place that puts it out inserts it. */
 function emitValue(variable: string, ctx: EmitCtx): string {
-	const text = `String(${variable})`;
+	const text = `__text(${variable})`;
 	return `${ctx.out}+=${variable}==null?'':${ctx.caught ? text : `__value(${text})`};`;
 }
 
@@ -381,6 +383,11 @@ function collectScopeAssignedNames(
 	for (const node of nodes) {
 		switch (node.kind) {
 			case "set":
+				if (node.target.kind === "key") break;
+				for (const name of node.target.names) {
+					if (!out.has(name)) out.set(name, node.at);
+				}
+				break;
 			case "setBlock":
 			case "macro":
 				if (!out.has(node.name)) out.set(node.name, node.at);
@@ -405,7 +412,7 @@ function collectScopeAssignedNames(
 /**
  * Pre-declare every variable assigned in this Jinja scope (including inside
  * `if`/`elif`/`else` branches), initialized from its outer value (parent local
- * or `__get(__scope, name)`). This prevents both JS block-scoping bugs in `if`
+ * or `__name(__scope, name)`). This prevents both JS block-scoping bugs in `if`
  * and JS TDZ errors in `{% set y = y + 1 %}` inside `for`/`with`.
  */
 function hoistScopeVars(nodes: JinjaAstNode[], ctx: EmitCtx): void {
@@ -418,7 +425,7 @@ function hoistScopeVars(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 		const initExpr =
 			outerVar !== undefined
 				? outerVar
-				: `__get(__scope,${JSON.stringify(name)})`;
+				: `__name(__scope,${JSON.stringify(name)})`;
 		const jsVar = nextLocal(ctx);
 		ctx.parts.push(`let ${jsVar}=${initExpr};`);
 		ctx.locals.set(name, jsVar);
@@ -426,50 +433,43 @@ function hoistScopeVars(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 	}
 }
 
-function filtersReferenceLoop(
-	filters: Array<{ name: string; args: string[] }>,
-): boolean {
-	return filters.some((f) => f.args.some((a) => a.includes("loop")));
-}
+const usesLoop = (expr: Expression | undefined): boolean =>
+	expr?.usesLoop ?? false;
 
-function macroReferencesLoop(
-	node: Extract<JinjaAstNode, { kind: "macro" }>,
-): boolean {
-	const defaults = node.params.map(({ defaultExpr }) => defaultExpr ?? "");
-	return (
-		defaults.some((expr) => expr.includes("loop")) ||
-		nodesReferenceLoop(node.body)
+function filtersReferenceLoop(filters: FilterCall[]): boolean {
+	return filters.some(
+		({ args }) =>
+			args.list.some(usesLoop) ||
+			args.named.some(({ value }) => usesLoop(value)),
 	);
 }
 
-function forReferencesLoop(
-	node: Extract<JinjaAstNode, { kind: "for" }>,
-): boolean {
-	return (
-		node.iterableExpr.includes("loop") ||
-		(node.filterExpr?.includes("loop") ?? false) ||
-		nodesReferenceLoop(node.body) ||
-		nodesReferenceLoop(node.elseBody)
-	);
-}
+const targetReferencesLoop = (target: SetTarget): boolean =>
+	target.kind === "key" && usesLoop(target.owner);
+
+const paramsReferenceLoop = (params: Parameter[]): boolean =>
+	params.some((param) => usesLoop(param.default));
 
 function nodeReferencesLoop(node: JinjaAstNode): boolean {
 	switch (node.kind) {
 		case "output":
+			return usesLoop(node.expr);
 		case "set":
-		case "setAttr":
-			return node.expr.includes("loop");
+			return usesLoop(node.expr) || targetReferencesLoop(node.target);
 		case "if":
 			return (
 				node.branches.some(
-					(b) => b.cond.includes("loop") || nodesReferenceLoop(b.body),
+					({ cond, body }) => usesLoop(cond) || nodesReferenceLoop(body),
 				) || nodesReferenceLoop(node.elseBody)
 			);
 		case "for":
-			return forReferencesLoop(node);
+			return (
+				[node.iterable, node.filter].some(usesLoop) ||
+				[node.body, node.elseBody].some(nodesReferenceLoop)
+			);
 		case "with":
 			return (
-				node.assignments.some((a) => a.expr.includes("loop")) ||
+				node.assignments.some(({ value }) => usesLoop(value)) ||
 				nodesReferenceLoop(node.body)
 			);
 		case "setBlock":
@@ -478,9 +478,9 @@ function nodeReferencesLoop(node: JinjaAstNode): boolean {
 				filtersReferenceLoop(node.filters) || nodesReferenceLoop(node.body)
 			);
 		case "call":
-			return node.calleeExpr.includes("loop") || nodesReferenceLoop(node.body);
+			return usesLoop(node.callee) || nodesReferenceLoop(node.body);
 		case "macro":
-			return macroReferencesLoop(node);
+			return paramsReferenceLoop(node.params) || nodesReferenceLoop(node.body);
 		case "block":
 			return node.scoped || node.at.unit.included;
 		default:
@@ -497,13 +497,13 @@ function nodesReferenceLoop(nodes: JinjaAstNode[]): boolean {
 
 function emitFilterChain(
 	valueExpr: string,
-	filters: Array<{ name: string; args: string[] }>,
+	filters: FilterCall[],
 	ctx: EmitCtx,
 ): string {
 	let code = valueExpr;
-	for (const f of filters) {
-		const argsJs = f.args.map((a) => emitExpr(a, ctx)).join(",");
-		code = `__applyFilter(${JSON.stringify(f.name)},${code},[${argsJs}])`;
+	for (const { name, args } of filters) {
+		const value = code;
+		code = atPlace(() => filterCode(name, value, args, codeContext(ctx)), ctx);
 	}
 	return code;
 }
@@ -556,11 +556,27 @@ function emitImportNode(node: JinjaImport, ctx: EmitCtx): void {
 }
 
 function emitSetNode(
-	node: Extract<JinjaAstNode, { kind: "set" }>,
+	{ target, expr }: Extract<JinjaAstNode, { kind: "set" }>,
 	ctx: EmitCtx,
 ): void {
-	const rhs = emitExpr(node.expr, ctx);
-	bindScopeVar(node.name, rhs, ctx);
+	const value = emitExpr(expr, ctx);
+	if (target.kind === "key") {
+		const { key } = target;
+		atPlace(() => checkName(key), ctx);
+		const owner = emitExpr(target.owner, ctx);
+		ctx.parts.push(`__setKey(${owner},${JSON.stringify(key)},${value});`);
+		return;
+	}
+	const [name, ...others] = target.names;
+	if (name !== undefined && others.length === 0) {
+		bindScopeVar(name, value, ctx);
+		return;
+	}
+	const items = nextVar(ctx);
+	ctx.parts.push(`const ${items}=__toArray(${value});`);
+	for (const [i, each] of target.names.entries()) {
+		bindScopeVar(each, `${items}[${i}]`, ctx);
+	}
 }
 
 function emitSetBlockNode(
@@ -623,14 +639,14 @@ function emitForNode(
 	const needsLoop = nodesReferenceLoop(node.body);
 
 	ctx.parts.push(
-		`{const ${rawIterVar}=__toArray(${emitExpr(node.iterableExpr, ctx)});`,
+		`{const ${rawIterVar}=__toArray(${emitExpr(node.iterable, ctx)});`,
 	);
-	if (node.filterExpr !== undefined) {
+	if (node.filter !== undefined) {
 		const itemVar = nextVar(ctx);
 		const filterCtx = childCtx(ctx);
 		const filterParts: string[] = [];
 		emitTargetBindings(node.targets, itemVar, filterParts, filterCtx);
-		const condJs = emitExpr(node.filterExpr, filterCtx);
+		const condJs = emitExpr(node.filter, filterCtx);
 		syncCounter(ctx, filterCtx);
 		ctx.parts.push(
 			`const ${iterVar}=[];for(let __fi=0;__fi<${rawIterVar}.length;__fi++){const ${itemVar}=${rawIterVar}[__fi];${filterParts.join("")}if(__isTruthy(${condJs}))${iterVar}.push(${itemVar});}`,
@@ -676,6 +692,7 @@ function emitMacroNode(
 	const bodyCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
 	for (const p of node.params) {
+		assertValidIdent(p.name, ctx);
 		const jsVar = nextLocal(bodyCtx);
 		paramJsNames.push(jsVar);
 		bodyCtx.locals.set(p.name, jsVar);
@@ -697,21 +714,23 @@ function emitMacroNode(
 	}
 
 	ctx.parts.push(
-		`${macroJsVar}=function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const ${callerJsVar}=__caller;__caller=undefined;try{`,
+		`${macroJsVar}=__macro(${JSON.stringify(node.params.map(({ name }) => name))},function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const __from=__at;const ${callerJsVar}=__caller;__caller=undefined;try{`,
 	);
 	for (let pi = 0; pi < node.params.length; pi++) {
 		const p = node.params[pi];
 		const pJs = paramJsNames[pi];
-		if (p !== undefined && pJs !== undefined && p.defaultExpr !== undefined) {
+		if (p !== undefined && pJs !== undefined && p.default !== undefined) {
 			ctx.parts.push(
-				`if(${pJs}===undefined)${pJs}=(${emitExpr(p.defaultExpr, bodyCtx)});`,
+				`if(${pJs}===undefined)${pJs}=(${emitExpr(p.default, bodyCtx)});`,
 			);
 		}
 	}
 	hoistScopeVars(node.body, bodyCtx);
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
-	ctx.parts.push(`return ${bodyCtx.out};}finally{__caller=${callerJsVar};}};`);
+	ctx.parts.push(
+		`__at=__from;return ${bodyCtx.out};}finally{__caller=${callerJsVar};}});`,
+	);
 	noteName(node.name, ctx);
 }
 
@@ -725,19 +744,20 @@ function emitCallNode(
 	const callerCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
 	for (const pName of node.callerParams) {
+		assertValidIdent(pName, ctx);
 		const jsVar = nextLocal(callerCtx);
 		paramJsNames.push(jsVar);
 		callerCtx.locals.set(pName, jsVar);
 		callerCtx.scopeOwned.add(pName);
 	}
 	ctx.parts.push(
-		`{const ${callerVar}=function(${paramJsNames.join(",")}){let ${callerCtx.out}='';`,
+		`{const ${callerVar}=__macro(${JSON.stringify(node.callerParams)},function(${paramJsNames.join(",")}){let ${callerCtx.out}='';const __from=__at;`,
 	);
 	hoistScopeVars(node.body, callerCtx);
 	emitNodes(node.body, callerCtx);
 	syncCounter(ctx, callerCtx);
-	ctx.parts.push(`return ${callerCtx.out};};`);
-	const calleeJs = emitExpr(node.calleeExpr, ctx);
+	ctx.parts.push(`__at=__from;return ${callerCtx.out};});`);
+	const calleeJs = emitExpr(node.callee, ctx);
 	ctx.parts.push(
 		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}${emitValue(resVar, ctx)}}`,
 	);
@@ -752,10 +772,9 @@ function emitIfNode(
 	for (let bi = 0; bi < node.branches.length; bi++) {
 		const branch = node.branches[bi];
 		if (branch === undefined) continue;
+		ctx.at = branch.at;
 		ctx.parts.push(
-			bi === 0
-				? `if(__isTruthy(${emitExpr(branch.cond, ctx)})){`
-				: `else if(__isTruthy(${emitExpr(branch.cond, ctx)})){`,
+			`${bi === 0 ? "" : "else "}if(__isTruthy((${placeCode(ctx)},${emitExpr(branch.cond, ctx)}))){`,
 		);
 		emitNodes(branch.body, ctx);
 		ctx.parts.push("}");
@@ -776,7 +795,7 @@ function emitWithNode(
 	for (const assignment of node.assignments) {
 		assertValidIdent(assignment.name, ctx);
 		// Evaluate RHS before shadowing the name in withCtx (prevents TDZ).
-		const rhs = emitExpr(assignment.expr, withCtx);
+		const rhs = emitExpr(assignment.value, withCtx);
 		const jsVar = nextLocal(withCtx);
 		ctx.parts.push(`let ${jsVar}=(${rhs});`);
 		withCtx.locals.set(assignment.name, jsVar);
@@ -822,25 +841,18 @@ function emitLiveNode(placeholder: string, ctx: EmitCtx): void {
 	ctx.parts.push(`${ctx.out}+=__live(${ctx.live.push(placeholder) - 1});`);
 }
 
-function emitOutputNode(expr: string, ctx: EmitCtx): void {
-	const [call] = isBlockCall(expr) ? findBlockCalls(expr) : [];
-	const direct = call && emitBlockCall(call.name, call.up, ctx.caught, ctx);
-	if (direct !== undefined) {
-		ctx.parts.push(`${ctx.out}+=${direct};`);
+function emitOutputNode(
+	{ expr, direct }: Extract<JinjaAstNode, { kind: "output" }>,
+	ctx: EmitCtx,
+): void {
+	const call = direct ? blockCallOf(expr) : undefined;
+	const text = call && emitBlockCall(call, ctx.caught, ctx);
+	if (text !== undefined) {
+		ctx.parts.push(`${ctx.out}+=${text};`);
 		return;
 	}
 	const v = nextVar(ctx);
 	ctx.parts.push(`{const ${v}=(${emitExpr(expr, ctx)});${emitValue(v, ctx)}}`);
-}
-
-function emitSetAttrNode(
-	node: Extract<JinjaAstNode, { kind: "setAttr" }>,
-	ctx: EmitCtx,
-): void {
-	if (isBlockedProp(node.prop)) return;
-	const targetJs = emitExpr(node.target, ctx);
-	const rhsJs = emitExpr(node.expr, ctx);
-	ctx.parts.push(`${targetJs}[${JSON.stringify(node.prop)}]=(${rhsJs});`);
 }
 
 function emitNode(node: JinjaAstNode, ctx: EmitCtx): void {
@@ -851,11 +863,9 @@ function emitNode(node: JinjaAstNode, ctx: EmitCtx): void {
 		case "live":
 			return emitLiveNode(node.value, ctx);
 		case "output":
-			return emitOutputNode(node.expr, ctx);
+			return emitOutputNode(node, ctx);
 		case "set":
 			return emitSetNode(node, ctx);
-		case "setAttr":
-			return emitSetAttrNode(node, ctx);
 		case "setBlock":
 			return emitSetBlockNode(node, ctx);
 		case "if":
@@ -889,6 +899,7 @@ function emitNodes(nodes: JinjaAstNode[], ctx: EmitCtx): void {
 	for (const node of nodes) {
 		ctx.at = node.at ?? ctx.at;
 		if (ctx.dropped && PRINTS.has(node.kind)) continue;
+		if (node.at !== undefined) ctx.parts.push(`${placeCode(ctx)};`);
 		emitNode(node, ctx);
 	}
 }
@@ -913,7 +924,11 @@ function moduleOf(
 		if (!name.startsWith("_")) module[name] = names[name];
 	}
 	Object.defineProperty(module, Symbol.toPrimitive, {
-		value: () => failRun(`"${file}" is imported, so it has names but no text`),
+		value: () => {
+			throw new JinjaValueError(
+				`"${file}" is imported, so it has names but no text`,
+			);
+		},
 	});
 	return module;
 }
@@ -973,37 +988,40 @@ function newShared(
 	};
 }
 
-/** The code for the template, or null when an expression cannot be compiled. */
-function emitTemplate(ctx: EmitCtx): string | null {
-	const { strict, modules } = ctx.shared.template;
-	try {
-		emitFiles(ctx);
-		for (const [index, [module, own]] of [...modules].entries()) {
-			emitModule(index, module, own, ctx);
-		}
-	} catch (error) {
-		if (strict || error instanceof JinjaTemplateError) throw error;
-		return null;
+function emitTemplate(ctx: EmitCtx): string {
+	ctx.parts.push("try{");
+	emitFiles(ctx);
+	const { modules } = ctx.shared.template;
+	for (const [index, [module, own]] of [...modules].entries()) {
+		emitModule(index, module, own, ctx);
 	}
-	ctx.parts.push("return __out;");
+	ctx.parts.push("return __out;}catch(__error){throw __locate(__error,__at);}");
 	return ctx.parts.join("\n");
+}
+
+/** Only a mistake of the template gets a place; other errors stay as they are. */
+function locate(error: unknown, at: Place | undefined): unknown {
+	return error instanceof JinjaValueError
+		? new JinjaTemplateError(error.message, at)
+		: error;
 }
 
 export function compileJinjaAstToAot(
 	template: LinkedTemplate,
 	helpers: CodegenHelpers,
-): LinkedRenderer | null {
+): LinkedRenderer {
 	const locals = new Map<string, string>();
 	const shared = newShared(template, template, locals, []);
 	const ctx: EmitCtx = {
 		parts: [
-			'"use strict";let __out="";let __caller=undefined;let __last;let __depth=0;const __modules=[];',
+			'"use strict";let __out="";let __caller=undefined;let __last;let __at=-1;let __depth=0;const __modules=[];',
 		],
 		shared,
 		use: undefined,
 		dropped: false,
 		at: undefined,
 		live: [],
+		places: [],
 		out: "__out",
 		caught: false,
 		locals,
@@ -1013,57 +1031,32 @@ export function compileJinjaAstToAot(
 		helpers,
 	};
 	const code = emitTemplate(ctx);
-	if (code === null) return null;
-	try {
-		const fn = new Function(
-			"__isTruthy",
-			"__toArray",
-			"__applyFilter",
-			"__applyTest",
-			"__makeLoop",
-			"__namespace",
-			"__get",
-			"__prop",
-			"__scope",
-			"__live",
-			"__value",
-			"__fail",
-			"__module",
-			code,
-		) as (
-			it: CodegenHelpers["isTruthy"],
-			ta: CodegenHelpers["toArray"],
-			af: CodegenHelpers["applyFilter"],
-			at: CodegenHelpers["applyTest"],
-			ml: typeof makeLoopContext,
-			ns: typeof createNamespace,
-			sg: typeof safeScopeGet,
-			sp: typeof safePropGet,
-			scope: Record<string, unknown>,
-			li: (index: number) => string,
-			va: HeldOutput["value"],
-			fa: typeof failRun,
-			mo: typeof moduleOf,
-		) => string;
-		const render: LinkedRenderer["render"] = (scope, held) =>
-			fn(
-				helpers.isTruthy,
-				helpers.toArray,
-				helpers.applyFilter,
-				helpers.applyTest,
-				makeLoopContext,
-				createNamespace,
-				safeScopeGet,
-				safePropGet,
-				scope,
-				(index) => held.live(ctx.live[index] ?? ""),
-				held.value,
-				failRun,
-				moduleOf,
-			);
-		return { render, refusals: shared.refusals };
-	} catch (error) {
-		if (template.strict) throw error;
-		return null;
-	}
+	const fixed = {
+		...EXPRESSION_HELPERS,
+		__applyFilter: helpers.applyFilter,
+		__applyTest: helpers.applyTest,
+		__fail: failRun,
+		__locate: (error: unknown, at: number) => locate(error, ctx.places[at]),
+		__macro: makeMacro,
+		__makeLoop: makeLoopContext,
+		__module: moduleOf,
+		__setKey: writeKey,
+		__text: textOf,
+		__toArray: itemsOf,
+	};
+	const run = new Function(
+		...Object.keys(fixed),
+		"__scope",
+		"__live",
+		"__value",
+		code,
+	) as (...values: unknown[]) => string;
+	const render: LinkedRenderer["render"] = (scope, held) =>
+		run(
+			...Object.values(fixed),
+			scope,
+			(index: number) => held.live(ctx.live[index] ?? ""),
+			held.value,
+		);
+	return { render, refusals: shared.refusals };
 }
