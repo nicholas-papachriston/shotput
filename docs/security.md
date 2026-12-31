@@ -289,6 +289,8 @@ Only text that is written in the template is read as template text. The template
 
 Placeholders, blocks and section markers in them appear in the output as they are. Do not keep template text in `context`; put it in a file or in the root template.
 
+The text of a Jinja2 `macro`, block `set`, `filter` or `call` is a value as well, also where you write it yourself: with `{% set p %}{% raw %}{{./notes.md}}{% endraw %}{% endset %}`, the output of `{{ p }}` is the text `{{./notes.md}}` and not the file. Write such a placeholder outside these blocks.
+
 **A value can be a part of a placeholder.** `{{./{{context.name}}.md}}` works, and the whole path is checked against `allowedBasePaths`. The value still chooses which file is read, so allow only the values that you expect. A link inside an allowed folder is followed, also to a file outside it. In `{{command:name key={{context.x}}}}` a value is always one parameter, also with spaces in it.
 
 **The kind and the target come from the template or the settings.** A value only chooses something inside the target:
@@ -329,7 +331,7 @@ Shell execution is disabled by default. With `.allowShell(true)`, only shell pla
 
 **What stays text:** shell placeholders in context values, HTTP responses, S3 objects, database rows, remote skills, playbooks, the output of functions, custom sources and shell commands, strings in a Jinja2 expression or `{% set %}`, and text that a hook or a compressor adds. The run goes on, and a warning is logged once.
 
-**Write the command out in full.** A shell placeholder that has a variable, a command parameter, a loop item, a file or a Jinja2 expression or tag inside it fails the run, whatever the value is. A shell placeholder inside a Jinja2 macro fails the run too. Run the command in your own code and pass its output as a context value:
+**Write the command out in full.** A shell placeholder that has a variable, a command parameter, a loop item, a file or a Jinja2 expression or tag inside it fails the run, whatever the value is. A shell placeholder inside a Jinja2 `macro`, block `set`, `filter` or `call` fails the run too, because these blocks turn their text into a value. Run the command in your own code and pass its output as a context value:
 
 ```typescript
 // Fails: {{shell:git log --author={{context.author}}}}

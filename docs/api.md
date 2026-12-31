@@ -139,7 +139,9 @@ Use a format prefix to parse and expand the file as structured content in the te
 
 Use Jinja syntax for the main template by setting `templateSyntax("jinja2")` or by using a template file with extension `.jinja`, `.jinja2`, or `.j2`.
 
-Supported tags include `if/elif/else`, `for/else`, `set`, `with`, `macro`, `raw`, and `include`.
+Supported tags include `if/elif/else`, `for/else`, `for ... if`, `break`, `continue`, `set` (also as a block), `with`, `macro`, `call`, `filter`, `raw`, and `include`. A `-` inside a delimiter removes the white space on that side.
+
+Names follow Jinja2: `if` has no scope of its own, `for` and `with` have one, and `namespace(...)` holds values that a loop changes. A name comes from the context. JavaScript globals such as `Math` or `JSON`, arrow functions and template strings are not part of the expression syntax: compute such a value in your own code and pass it in the context.
 
 ### Programmatic helpers
 

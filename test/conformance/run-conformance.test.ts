@@ -40,10 +40,13 @@ async function loadFixtures(): Promise<
 }
 
 async function renderWithPythonJinja2(): Promise<Record<string, string>> {
-	const proc = Bun.spawn(["uv", "run", PYTHON_RENDER_SCRIPT, "--stdout"], {
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	const proc = Bun.spawn(
+		["uv", "run", "--with", "jinja2", PYTHON_RENDER_SCRIPT, "--stdout"],
+		{
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
 	const [exitCode, stdoutText, stderrText] = await Promise.all([
 		proc.exited,
 		new Response(proc.stdout).text(),

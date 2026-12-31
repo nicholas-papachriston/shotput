@@ -408,6 +408,6 @@ describe("jinja2 template syntax", () => {
 			.template("{% set bad-name = 1 %}{{ left or right }}|{{ a or b }}")
 			.context({ left: "", right: "YES", a: 0, b: "" })
 			.run();
-		expect(out.content).toBe("YES|false");
+		expect(out.content).toBe("YES|");
 	});
 });
