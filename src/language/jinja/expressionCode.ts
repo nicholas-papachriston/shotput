@@ -45,7 +45,8 @@ export interface BlockCall {
 
 export interface CodeContext {
 	/** The variables of the code, by their name in the template */
-	locals: ReadonlyMap<string, string>;
+	/** The JS variable of a name; undefined for a name of the context */
+	local(name: string): string | undefined;
 	hasFilter(name: string): boolean;
 	hasTest(name: string): boolean;
 	/** Undefined when `super` or `self` is an ordinary name here */
@@ -105,16 +106,20 @@ function listCode(items: Expression[], ctx: CodeContext): string {
 function callCode(
 	node: Extract<Expression, { kind: "call" }>,
 	ctx: CodeContext,
+	caller?: string,
 ): string {
 	const { target, args } = node;
-	const blockCall = blockCallOf(node);
+	const blockCall = caller === undefined ? blockCallOf(node) : undefined;
 	const block = blockCall && ctx.blockCall(blockCall);
 	if (block !== undefined) return block;
 	const rest = [
 		listCode(args.list, ctx),
 		namedCode(args, ctx),
 		json(pathOf(target)),
-	].join(",");
+		caller,
+	]
+		.filter((part) => part !== undefined)
+		.join(",");
 	if (target.kind !== "key") {
 		return `__call(${expressionCode(target, ctx)},undefined,${rest})`;
 	}
@@ -128,6 +133,17 @@ function checkKey(key: Expression): void {
 	if (key.kind === "literal" && typeof key.value === "string") {
 		checkName(key.value);
 	}
+}
+
+/** `caller` is the JS variable with the text of a call tag. */
+export function callTagCode(
+	callee: Expression,
+	caller: string,
+	ctx: CodeContext,
+): string {
+	return callee.kind === "call"
+		? callCode(callee, ctx, caller)
+		: refuse('"call" needs a macro with ( )');
 }
 
 export function filterCode(
@@ -178,7 +194,7 @@ export function expressionCode(node: Expression, ctx: CodeContext): string {
 			return literalCode(node.value);
 		case "name":
 			checkName(node.name);
-			return ctx.locals.get(node.name) ?? `__name(__scope,${json(node.name)})`;
+			return ctx.local(node.name) ?? `__name(__scope,${json(node.name)})`;
 		case "list":
 			return listCode(node.items, ctx);
 		case "dict": {

@@ -2,25 +2,27 @@
  * What the operators of an expression do with values, by the rules of Jinja2.
  * `readKey` is the only place that reads a key of a value.
  */
+import {
+	type Dict,
+	JinjaValueError,
+	type Method,
+	argCount,
+	argText,
+	asNumber,
+	checkDepth,
+	checkSize,
+	isDict,
+	optionalCount,
+	textOf,
+	typeName,
+} from "./checks";
 import type { CompareOp, MathOp } from "./expression";
+import { formatBraces, formatPercent } from "./format";
+import { TEXT_METHODS, repeatText } from "./textMethods";
 
-/** A mistake in the template. The caller adds the file and the line. */
-export class JinjaValueError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "JinjaValueError";
-	}
-}
-
-type Dict = Record<string, unknown>;
-type Method = (...args: unknown[]) => unknown;
 type Methods<T> = Record<string, (value: T, ...args: unknown[]) => unknown>;
 
-/** Of a text or list that one operation makes */
-const MAX_SIZE = 1_000_000;
 const MAX_RANGE = 100_000;
-/** Lists in lists. A list that holds itself has no end. */
-const MAX_VALUE_DEPTH = 100;
 
 const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -28,206 +30,6 @@ const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 export function isBlockedKey(key: string): boolean {
 	return BLOCKED_KEYS.has(key);
 }
-
-/** For messages. They never show the value, which can be a secret. */
-function typeName(value: unknown): string {
-	if (value === undefined) return "a missing value";
-	if (value === null) return "none";
-	if (Array.isArray(value)) return "a list";
-	switch (typeof value) {
-		case "string":
-			return "a text";
-		case "number":
-		case "bigint":
-			return "a number";
-		case "boolean":
-			return "true or false";
-		case "function":
-			return "a function";
-		default:
-			return "a dict";
-	}
-}
-
-function checkSize(size: number): void {
-	if (size > MAX_SIZE) {
-		throw new JinjaValueError(
-			`A text or list can have at most ${MAX_SIZE} parts here`,
-		);
-	}
-}
-
-function checkDepth(depth: number): void {
-	if (depth > MAX_VALUE_DEPTH) {
-		throw new JinjaValueError(
-			`A value can have at most ${MAX_VALUE_DEPTH} levels`,
-		);
-	}
-}
-
-function isDict(value: unknown): value is Dict {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		!Array.isArray(value) &&
-		!(value instanceof Date) &&
-		!(value instanceof Map) &&
-		!(value instanceof Set)
-	);
-}
-
-/** True and false count as 1 and 0. */
-function asNumber(value: unknown): number | undefined {
-	if (typeof value === "number") return value;
-	if (typeof value === "boolean" || typeof value === "bigint") {
-		return Number(value);
-	}
-	return undefined;
-}
-
-// --- Text -------------------------------------------------------------------
-
-/** The text that a value prints. */
-export function textOf(value: unknown, depth = 0): string {
-	if (value == null) return "";
-	if (typeof value === "string") return value;
-	if (typeof value === "function") {
-		throw new JinjaValueError(
-			"A macro or function has no text. Call it with ()",
-		);
-	}
-	checkDepth(depth);
-	if (Array.isArray(value)) {
-		return value.map((item) => textOf(item, depth + 1)).join(",");
-	}
-	if (isDict(value) && !(Symbol.toPrimitive in value)) {
-		const prototype: unknown = Object.getPrototypeOf(value);
-		// A key of the data can have the name `toString`.
-		if (prototype === null || prototype === Object.prototype) {
-			return "[object Object]";
-		}
-	}
-	return String(value);
-}
-
-const argText = (value: unknown): string => {
-	if (typeof value === "string") return value;
-	throw new JinjaValueError(`A text is needed here, not ${typeName(value)}`);
-};
-
-const argCount = (value: unknown, fallback = 0): number => {
-	if (value === undefined) return fallback;
-	const count = asNumber(value);
-	if (count !== undefined && Number.isInteger(count)) return count;
-	throw new JinjaValueError(
-		`A whole number is needed here, not ${typeName(value)}`,
-	);
-};
-
-const optionalCount = (value: unknown): number | undefined =>
-	value == null ? undefined : argCount(value);
-
-/** One text `times` times */
-export function repeatText(text: string, times: number): string {
-	checkSize(text.length * times);
-	return times > 0 ? text.repeat(times) : "";
-}
-
-export function replaceText(
-	text: string,
-	from: string,
-	to: string,
-	count?: number,
-): string {
-	const parts = from === "" ? ["", ...text, ""] : text.split(from);
-	const limit = count === undefined || count < 0 ? parts.length : count;
-	const swaps = Math.min(parts.length - 1, limit);
-	checkSize(text.length + swaps * to.length);
-	return (
-		parts.slice(0, swaps + 1).join(to) +
-		parts
-			.slice(swaps + 1)
-			.map((part) => from + part)
-			.join("")
-	);
-}
-
-function splitText(text: string, separator: unknown, limit: unknown): string[] {
-	const max = argCount(limit, -1);
-	const parts =
-		separator == null
-			? text.trim().split(/\s+/).filter(Boolean)
-			: text.split(argText(separator));
-	if (separator === "") {
-		throw new JinjaValueError("The text to split at is empty");
-	}
-	if (max < 0 || parts.length <= max + 1) return parts;
-	if (separator != null) {
-		const rest = parts.slice(max).join(argText(separator));
-		return [...parts.slice(0, max), rest];
-	}
-	let rest = text.trimStart();
-	for (let i = 0; i < max; i++) rest = rest.replace(/^\S+\s+/, "");
-	return [...parts.slice(0, max), rest];
-}
-
-/** Without `chars` white space goes, else each of these characters. */
-export function strip(
-	text: string,
-	chars?: unknown,
-	side: "both" | "start" | "end" = "both",
-): string {
-	if (chars == null) {
-		if (side === "both") return text.trim();
-		return side === "start" ? text.trimStart() : text.trimEnd();
-	}
-	const gone = new Set(argText(chars));
-	const parts = [...text];
-	let from = 0;
-	let to = parts.length;
-	if (side !== "end") while (from < to && gone.has(parts[from] ?? "")) from++;
-	if (side !== "start") while (to > from && gone.has(parts[to - 1] ?? "")) to--;
-	return parts.slice(from, to).join("");
-}
-
-const TEXT_METHODS: Methods<string> = {
-	upper: (s) => s.toUpperCase(),
-	lower: (s) => s.toLowerCase(),
-	strip: (s, chars) => strip(s, chars),
-	lstrip: (s, chars) => strip(s, chars, "start"),
-	rstrip: (s, chars) => strip(s, chars, "end"),
-	startswith: (s, start) => s.startsWith(argText(start)),
-	endswith: (s, end) => s.endsWith(argText(end)),
-	replace: (s, from, to, count) =>
-		replaceText(s, argText(from), argText(to), optionalCount(count)),
-	split: (s, separator, limit) => splitText(s, separator, limit),
-	toUpperCase: (s) => s.toUpperCase(),
-	toLowerCase: (s) => s.toLowerCase(),
-	trim: (s) => s.trim(),
-	trimStart: (s) => s.trimStart(),
-	trimEnd: (s) => s.trimEnd(),
-	startsWith: (s, start) => s.startsWith(argText(start)),
-	endsWith: (s, end) => s.endsWith(argText(end)),
-	includes: (s, part) => s.includes(argText(part)),
-	indexOf: (s, part) => s.indexOf(argText(part)),
-	lastIndexOf: (s, part) => s.lastIndexOf(argText(part)),
-	replaceAll: (s, from, to) => replaceText(s, argText(from), argText(to)),
-	charAt: (s, at) => s.charAt(argCount(at)),
-	at: (s, at) => s.at(argCount(at)),
-	slice: (s, from, to) => s.slice(argCount(from), optionalCount(to)),
-	substring: (s, from, to) => s.substring(argCount(from), optionalCount(to)),
-	concat: (s, ...others) => s + others.map((other) => textOf(other)).join(""),
-	repeat: (s, times) => repeatText(s, argCount(times)),
-	padStart: (s, width, fill) => {
-		checkSize(argCount(width));
-		return s.padStart(argCount(width), fill === undefined ? " " : textOf(fill));
-	},
-	padEnd: (s, width, fill) => {
-		checkSize(argCount(width));
-		return s.padEnd(argCount(width), fill === undefined ? " " : textOf(fill));
-	},
-	toString: (s: string) => s,
-};
 
 const NUMBER_METHODS: Methods<number> = {
 	toFixed: (n, digits) => n.toFixed(argCount(digits)),
@@ -246,6 +48,13 @@ const LIST_METHODS: Methods<unknown[]> = {
 	pop: (list, at) => list.splice(argCount(at, -1), 1)[0],
 	includes: (list, item) => contains(item, list),
 	indexOf: (list, item) => list.findIndex((other) => isEqual(other, item)),
+	index: (list, item) => {
+		const at = list.findIndex((other) => isEqual(other, item));
+		if (at === -1) throw new JinjaValueError("This item is not in the list");
+		return at;
+	},
+	count: (list, item) => list.filter((other) => isEqual(other, item)).length,
+	copy: (list) => [...list],
 	join: (list, separator) =>
 		list
 			.map((item) => textOf(item))
@@ -340,8 +149,27 @@ function bind<T>(
 	return method && ((...args) => run(method, value, key, args));
 }
 
+/** `text.format(...)` and `text.format_map(dict)` */
+function formatOf(text: string, key: string): Method | undefined {
+	if (key === "format_map") {
+		return (names) => {
+			if (isDict(names)) return formatBraces(text, [], names, readKey);
+			throw new JinjaValueError('"format_map" needs a dict');
+		};
+	}
+	if (key !== "format") return undefined;
+	const format: Method = (...args) => {
+		const names = args.pop();
+		return formatBraces(text, args, isDict(names) ? names : {}, readKey);
+	};
+	takesNames.add(format);
+	return format;
+}
+
 function methodOf(target: unknown, key: string): Method | undefined {
-	if (typeof target === "string") return bind(TEXT_METHODS, target, key);
+	if (typeof target === "string") {
+		return formatOf(target, key) ?? bind(TEXT_METHODS, target, key);
+	}
 	if (typeof target === "number") return bind(NUMBER_METHODS, target, key);
 	if (Array.isArray(target)) return bind(LIST_METHODS, target, key);
 	if (target instanceof Map) return bind(MAP_METHODS, target, key);
@@ -629,6 +457,9 @@ export function math(
 	const a = asNumber(left);
 	const b = asNumber(right);
 	if (a !== undefined && b !== undefined) return calculate(op, a, b);
+	if (op === "%" && typeof left === "string") {
+		return formatPercent(left, right, readKey);
+	}
 	const joined = joinOrRepeat(op, left, right);
 	if (joined !== undefined) return joined;
 	const hint = op === "+" ? ". Use ~ to join values as text" : "";
@@ -684,13 +515,47 @@ export function makeDict(entries: Array<[unknown, unknown]>): Dict {
 }
 
 /** The parameters of a macro, in order */
-const macroParams = new WeakMap<Method, string[]>();
+interface Macro {
+	params: string[];
+	/** Takes the text of a call tag first, then the arguments */
+	run: Method;
+	usesCaller: boolean;
+}
+
+const macros = new WeakMap<Method, Macro>();
 /** Functions whose last argument takes the values with names */
 const takesNames = new WeakSet<Method>();
 
-export function makeMacro(params: string[], run: Method): Method {
-	macroParams.set(run, params);
-	return run;
+export function makeMacro(
+	params: string[],
+	run: Method,
+	usesCaller: boolean,
+): Method {
+	const macro: Method = (...args) => run(undefined, ...args);
+	macros.set(macro, { params, run, usesCaller });
+	return macro;
+}
+
+/** A macro takes the text of a call tag as `caller`, by name or by itself. */
+function callMacro(
+	{ params, run, usesCaller }: Macro,
+	args: unknown[],
+	names: Dict,
+	caller: Method | undefined,
+): unknown {
+	if (args.length > params.length) {
+		throw new JinjaValueError(
+			`This macro takes at most ${params.length} arguments`,
+		);
+	}
+	const isNamed = caller !== undefined && params.includes("caller");
+	if (caller !== undefined && !isNamed && !usesCaller) {
+		throw new JinjaValueError(
+			'This macro has no "caller()" for the text of a call tag',
+		);
+	}
+	const all = isNamed ? { ...names, caller } : names;
+	return run(isNamed ? undefined : caller, ...placeNamed(params, args, all));
 }
 
 function placeNamed(params: string[], args: unknown[], names: Dict): unknown[] {
@@ -715,23 +580,20 @@ export function call(
 	args: unknown[],
 	names: Dict | undefined,
 	name?: string,
+	caller?: Method,
 ): unknown {
 	if (typeof callee !== "function") {
 		throw new JinjaValueError(`${named(callee, name)} cannot be called`);
 	}
 	const fn = callee as Method;
-	const params = macroParams.get(fn);
-	if (params !== undefined && args.length > params.length) {
-		throw new JinjaValueError(
-			`This macro takes at most ${params.length} arguments`,
-		);
+	const macro = macros.get(fn);
+	if (macro !== undefined) return callMacro(macro, args, names ?? {}, caller);
+	if (caller !== undefined) {
+		throw new JinjaValueError(`${named(callee, name)} is not a macro`);
 	}
 	if (takesNames.has(fn)) return fn(...args, names ?? {});
 	if (names === undefined) return Reflect.apply(fn, self, args);
-	if (params === undefined) {
-		throw new JinjaValueError("This function takes no arguments with a name");
-	}
-	return fn(...placeNamed(params, args, names));
+	throw new JinjaValueError("This function takes no arguments with a name");
 }
 
 /** `target.key(...)`. A key that is no function does not hide a method. */
@@ -741,11 +603,12 @@ export function callKey(
 	args: unknown[],
 	names: Dict | undefined,
 	name?: string,
+	caller?: Method,
 ): unknown {
 	const own = readKey(target, key);
 	const isHidden = typeof own !== "function" && typeof key === "string";
 	const callee = isHidden ? (methodOf(target, key) ?? own) : own;
-	return call(callee, target, args, names, name);
+	return call(callee, target, args, names, name, caller);
 }
 
 function range(...args: unknown[]): number[] {

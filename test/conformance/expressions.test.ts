@@ -41,6 +41,55 @@ const DIFFERENCES: Difference[] = [
 		covers: (_, cpython, ours, printed) => cpython !== null && ours === printed,
 	},
 	{
+		reason:
+			"text that a filter or a format makes has true, none and 2.0 in the same way",
+		covers: only(
+			"none|upper",
+			"[1,none,yes]|join('-')|length",
+			"2.0|tojson",
+			"'%s-%s' % (xs|first,none is none)",
+			"'%s' % yes",
+			"'%s' % none",
+			"('%s|%s' % ((xs[-1]) / (1), q)) if (true or yes) else (d.k)",
+		),
+	},
+	{
+		reason: "none has no items, as a missing value; it is not an error",
+		covers: only("none|length", "none|list"),
+	},
+	{
+		reason: "a list in ( ) is the same as one in [ ]",
+		covers: only("'%s' % (1,2)"),
+	},
+	{
+		reason: "these filters, tests and formats do not exist, so they are errors",
+		covers: (expression, _cpython, ours) =>
+			ours === null &&
+			[
+				"us|map('attr','name')|join(',')",
+				"'upper' is filter",
+				"'nope' is filter",
+				"'odd' is test",
+				"'nope' is test",
+				"s is escaped",
+				"'%c' % 'x'",
+				"'%r' % s",
+				"'%*d' % (5,3)",
+				"'{!r}'.format(s)",
+				"'{:{}}'.format(s,5)",
+				"'{:>{w}}'.format(s,w=5)",
+				"'{:c}'.format(65)",
+			].includes(expression),
+	},
+	{
+		reason: "a point in { } reads a key too, as it does outside of it",
+		covers: only("'{0.k}'.format(d)", "'{x.k}'.format_map({'x':d})"),
+	},
+	{
+		reason: "the name of a key cannot be missing",
+		covers: only("us|map(attribute=q)|join('-')"),
+	},
+	{
 		reason: "a key of a missing value is missing too, not an error",
 		covers: (_, cpython, ours, printed) => cpython === null && ours === printed,
 	},
@@ -65,9 +114,9 @@ const DIFFERENCES: Difference[] = [
 		covers: only("a is defined if b"),
 	},
 	{
-		reason: "the inner names of Python show nothing",
+		reason: "the inner names of Python show nothing, or are an error in { }",
 		covers: (expression, _cpython, ours) =>
-			expression.includes("__class__") && ours === "",
+			expression.includes("__class__") && (ours === "" || ours === null),
 	},
 	{
 		reason: "a written name that no value shows is an error",

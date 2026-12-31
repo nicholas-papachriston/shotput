@@ -1,3 +1,4 @@
+import { JinjaValueError, textOf } from "./checks";
 import { type Refusal, inCaughtTextRefusal } from "../../heldText";
 import type {
 	Expression,
@@ -11,20 +12,14 @@ import {
 	EXPRESSION_HELPERS,
 	blockCallOf,
 	expressionCode,
+	callTagCode,
 	filterCode,
 	checkName,
 } from "./expressionCode";
 import type { ImportTag, ModuleSource } from "./imports";
 import { JinjaTemplateError, type Place, type TemplateUnit } from "./lexer";
 import { makeLoopContext } from "./scope";
-import {
-	JinjaValueError,
-	isBlockedKey,
-	itemsOf,
-	makeMacro,
-	textOf,
-	writeKey,
-} from "./values";
+import { isBlockedKey, itemsOf, makeMacro, writeKey } from "./values";
 
 /** What the output holds for the parts that a run keeps apart. */
 export interface HeldOutput {
@@ -185,6 +180,8 @@ interface EmitCtx {
 	scopeOwned: Set<string>;
 	loopDepth: number;
 	varCounter: number;
+	/** Which `caller` variables the code reads */
+	used: Set<string>;
 	helpers: CodegenHelpers;
 }
 
@@ -215,9 +212,13 @@ function atPlace<T>(emit: () => T, ctx: EmitCtx): T {
 
 /** The text of a block is a value in an expression, so it is caught. */
 function codeContext(ctx: EmitCtx) {
-	const { locals, helpers } = ctx;
+	const { locals, helpers, used } = ctx;
 	return {
-		locals,
+		local: (name: string): string | undefined => {
+			const local = locals.get(name);
+			if (local !== undefined && name === "caller") used.add(local);
+			return local;
+		},
 		hasFilter: helpers.hasFilter,
 		hasTest: helpers.hasTest,
 		blockCall: (call: BlockCall) => emitBlockCall(call, true, ctx),
@@ -340,6 +341,7 @@ function childCtx(ctx: EmitCtx): EmitCtx {
 		scopeOwned: new Set<string>(),
 		loopDepth: ctx.loopDepth,
 		varCounter: ctx.varCounter,
+		used: ctx.used,
 		helpers: ctx.helpers,
 	};
 }
@@ -699,8 +701,10 @@ function emitMacroNode(
 		bodyCtx.scopeOwned.add(p.name);
 	}
 	const callerJsVar = nextLocal(bodyCtx);
-	bodyCtx.locals.set("caller", callerJsVar);
-	bodyCtx.scopeOwned.add("caller");
+	if (!bodyCtx.scopeOwned.has("caller")) {
+		bodyCtx.locals.set("caller", callerJsVar);
+		bodyCtx.scopeOwned.add("caller");
+	}
 
 	// Ensure macro variable exists in enclosing scope before emitting body
 	// (so recursive macros can call themselves).
@@ -714,7 +718,7 @@ function emitMacroNode(
 	}
 
 	ctx.parts.push(
-		`${macroJsVar}=__macro(${JSON.stringify(node.params.map(({ name }) => name))},function(${paramJsNames.join(",")}){let ${bodyCtx.out}='';const __from=__at;const ${callerJsVar}=__caller;__caller=undefined;try{`,
+		`${macroJsVar}=__macro(${JSON.stringify(node.params.map(({ name }) => name))},function(${[callerJsVar, ...paramJsNames].join(",")}){let ${bodyCtx.out}='';const __from=__at;`,
 	);
 	for (let pi = 0; pi < node.params.length; pi++) {
 		const p = node.params[pi];
@@ -729,7 +733,7 @@ function emitMacroNode(
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
 	ctx.parts.push(
-		`__at=__from;return ${bodyCtx.out};}finally{__caller=${callerJsVar};}});`,
+		`__at=__from;return ${bodyCtx.out};},${ctx.used.has(callerJsVar)});`,
 	);
 	noteName(node.name, ctx);
 }
@@ -739,7 +743,6 @@ function emitCallNode(
 	ctx: EmitCtx,
 ): void {
 	const callerVar = nextVar(ctx);
-	const prevCallerVar = nextVar(ctx);
 	const resVar = nextVar(ctx);
 	const callerCtx = caughtCtx(ctx);
 	const paramJsNames: string[] = [];
@@ -751,16 +754,17 @@ function emitCallNode(
 		callerCtx.scopeOwned.add(pName);
 	}
 	ctx.parts.push(
-		`{const ${callerVar}=__macro(${JSON.stringify(node.callerParams)},function(${paramJsNames.join(",")}){let ${callerCtx.out}='';const __from=__at;`,
+		`{const ${callerVar}=__macro(${JSON.stringify(node.callerParams)},function(${["_", ...paramJsNames].join(",")}){let ${callerCtx.out}='';const __from=__at;`,
 	);
 	hoistScopeVars(node.body, callerCtx);
 	emitNodes(node.body, callerCtx);
 	syncCounter(ctx, callerCtx);
-	ctx.parts.push(`__at=__from;return ${callerCtx.out};});`);
-	const calleeJs = emitExpr(node.callee, ctx);
-	ctx.parts.push(
-		`const ${prevCallerVar}=__caller;__caller=${callerVar};let ${resVar};try{${resVar}=${calleeJs};}finally{__caller=${prevCallerVar};}${emitValue(resVar, ctx)}}`,
+	ctx.parts.push(`__at=__from;return ${callerCtx.out};},false);`);
+	const text = atPlace(
+		() => callTagCode(node.callee, callerVar, codeContext(ctx)),
+		ctx,
 	);
+	ctx.parts.push(`const ${resVar}=${text};${emitValue(resVar, ctx)}}`);
 }
 
 function emitIfNode(
@@ -1014,7 +1018,7 @@ export function compileJinjaAstToAot(
 	const shared = newShared(template, template, locals, []);
 	const ctx: EmitCtx = {
 		parts: [
-			'"use strict";let __out="";let __caller=undefined;let __last;let __at=-1;let __depth=0;const __modules=[];',
+			'"use strict";let __out="";let __last;let __at=-1;let __depth=0;const __modules=[];',
 		],
 		shared,
 		use: undefined,
@@ -1028,6 +1032,7 @@ export function compileJinjaAstToAot(
 		scopeOwned: new Set<string>(),
 		loopDepth: 0,
 		varCounter: 0,
+		used: new Set(),
 		helpers,
 	};
 	const code = emitTemplate(ctx);

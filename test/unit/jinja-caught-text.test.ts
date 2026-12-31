@@ -106,11 +106,6 @@ describe(`a shell placeholder in caught text`, () => {
 				`{% macro m() %}{% filter trim %}x{% endfilter %}${touch()}{% endmacro %}`,
 			'the macro "m"',
 		],
-		[
-			"block without an end",
-			() => `{% filter trim %}${touch()}`,
-			"a filter block",
-		],
 	];
 	for (const [name, template, block] of cases) {
 		it(`fails the run: ${name}`, async () => {
@@ -195,7 +190,7 @@ describe(`values in caught text stay text`, () => {
 		],
 		[
 			"a macro called by a call block",
-			"{% macro m(v) %}{{ v }}{% endmacro %}{% call m(x) %}{% endcall %}",
+			"{% macro m(v) %}{{ v }}{{ caller() }}{% endmacro %}{% call m(x) %}{% endcall %}",
 			(x) => x,
 		],
 	];

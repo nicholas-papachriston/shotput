@@ -26,7 +26,7 @@ describe("jinja2 phase 3 stdlib filters, tests, and expressions", () => {
 			await renderJinja("{{ flag | default('off', true) }}", { flag: false }),
 		).toBe("off");
 		expect(await renderJinja("{{ data | tojson }}", { data: { a: 1 } })).toBe(
-			'{"a":1}',
+			'{"a": 1}',
 		);
 	});
 
@@ -88,13 +88,13 @@ describe("jinja2 phase 3 stdlib filters, tests, and expressions", () => {
 				"{% for g, l in users | groupby('age') %}{{ g }}:{{ l | length }};{% endfor %}",
 				{ users },
 			),
-		).toBe("30:2;25:1;");
+		).toBe("25:1;30:2;");
 		expect(
 			await renderJinja(
 				"{% for grp in users | groupby('age') %}{{ grp.grouper }}:{{ grp.list | map(attribute='name') | join(',') }};{% endfor %}",
 				{ users },
 			),
-		).toBe("30:Ada,Cat;25:Bob;");
+		).toBe("25:Bob;30:Ada,Cat;");
 	});
 
 	it("applies | tighter than ~, handles parenthesized filters, and preserves keywords in strings", async () => {
@@ -127,7 +127,7 @@ describe("jinja2 phase 3 stdlib filters, tests, and expressions", () => {
 				payload: { html: "<script>&'</script>" },
 			}),
 		).toBe(
-			'{"html":"\\u003cscript\\u003e\\u0026\\u0027\\u003c/script\\u003e"}',
+			'{"html": "\\u003cscript\\u003e\\u0026\\u0027\\u003c/script\\u003e"}',
 		);
 		expect(await renderJinja("{{ 2.5 | round }}|{{ 3.5 | round }}")).toBe(
 			"2|4",
