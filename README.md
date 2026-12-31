@@ -22,7 +22,7 @@ Shotput is a programmatic templating library for managing personas, system promp
 - Security validation for all paths
 - **Templating sources:** file paths, directory paths, glob/regex, HTTP, S3 (including directory buckets), functions, [Anthropic Skills](https://github.com/anthropics/skills), SQLite, Redis, custom source plugins
 - **Conditionals and loops:** `{{#if}}` / `{{#each}}` with `context`, `env`, `params`
-- **Optional native Jinja2 syntax mode:** `{% if %}`, `{% elif %}`, `{% else %}`, `{% for %}` (+ `else`, `if`), `{% break %}`, `{% continue %}`, `{% set %}` (also as a block), `{% with %}`, `{% macro %}`, `{% call %}`, `{% filter %}`, `{% raw %}`, `{% include "..." %}`, `{% extends "..." %}`, `{% block %}`, filters/tests via `templateSyntax("jinja2")` (or auto-detected from `.jinja`, `.jinja2`, `.j2` template files)
+- **Optional native Jinja2 syntax mode:** `{% if %}`, `{% elif %}`, `{% else %}`, `{% for %}` (+ `else`, `if`), `{% break %}`, `{% continue %}`, `{% set %}` (also as a block), `{% with %}`, `{% macro %}`, `{% call %}`, `{% filter %}`, `{% raw %}`, `{% include "..." %}`, `{% extends "..." %}`, `{% block %}`, `{% import %}`, `{% from %}`, filters/tests via `templateSyntax("jinja2")` (or auto-detected from `.jinja`, `.jinja2`, `.j2` template files)
 - **Variable substitution:** `{{context.x}}`, `{{params.x}}`, `{{env.X}}` (nested paths supported)
 - **Token-aware budgeting and semantic compression:** optional `tokenizer` and `compressor`
 - **Lifecycle hooks:** preResolve, postResolveSource, postAssembly, preOutput
@@ -104,6 +104,7 @@ Shotput's native Jinja engine currently supports:
 - Delimiter features: comments `{# ... #}`, `raw` blocks and white space control with `-`
 - Includes: `{% include "path/to/partial.jinja" %}`
 - Inheritance: `{% extends "base.jinja" %}`, `{% block name %}` (also `scoped` and `required`), `super()`, `super.super()`, `self.name()`
+- Imports: `{% import "forms.jinja" as forms %}`, `{% from "forms.jinja" import field as f %}`, both also `with context`
 - Filters: `trim`, `upper`, `lower`, `default`, `length`
 - Tests: `divisibleby`, `defined`, `undefined`, `odd`, `even`
 

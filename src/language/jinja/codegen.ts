@@ -1,5 +1,6 @@
 import { type Refusal, inCaughtTextRefusal } from "../../heldText";
 import { findBlockCalls, isBlockCall } from "./blockCalls";
+import type { ImportTag, ModuleSource } from "./imports";
 import { JinjaTemplateError, type Place, type TemplateUnit } from "./lexer";
 import {
 	createNamespace,
@@ -75,6 +76,13 @@ type JinjaNode =
 	/** What stands after it at the top of a file is not printed */
 	| { kind: "extends" }
 	| {
+			kind: "import";
+			module: ModuleSource;
+			withContext: boolean;
+			alias?: string | undefined;
+			names: ImportTag["names"];
+	  }
+	| {
 			kind: "block";
 			name: string;
 			scoped: boolean;
@@ -85,15 +93,21 @@ type JinjaNode =
 
 export type JinjaAstNode = JinjaNode & { at?: Place };
 export type JinjaBlock = Extract<JinjaAstNode, { kind: "block" }>;
+type JinjaImport = Extract<JinjaAstNode, { kind: "import" }>;
 /** The bodies of each block, that of the template first */
 export type JinjaBlocks = Map<string, JinjaBlock[]>;
 
-/** The template and the files that it extends, as one. */
-export interface LinkedTemplate {
+/** A file and those that it extends, as one. */
+export interface LinkedFiles {
 	/** The template first */
 	files: JinjaAstNode[][];
 	/** The files of `files` have their blocks together, an included file alone */
 	blocks: Map<TemplateUnit, JinjaBlocks>;
+}
+
+export interface LinkedTemplate extends LinkedFiles {
+	/** All imported files, also those that an imported file imports */
+	modules: Map<ModuleSource, LinkedFiles>;
 	/** An expression that cannot be compiled is an error */
 	strict: boolean;
 }
@@ -119,9 +133,12 @@ interface BlockUse {
 	params: string[];
 }
 
-/** One for the whole template */
+/** One for the template, and one for each imported file */
 interface SharedCtx {
 	template: LinkedTemplate;
+	own: LinkedFiles;
+	/** Set in an imported file: it keeps the names that it sets at its top */
+	isModule: boolean;
 	refusals: Refusal[];
 	uses: Map<string, BlockUse>;
 	/** The names at the top, which every block sees */
@@ -218,7 +235,7 @@ const fail = (message: string, at?: Place): string =>
 	`__fail(${JSON.stringify(new JinjaTemplateError(message, at).message)})`;
 
 function blocksHere(ctx: EmitCtx): JinjaBlocks | undefined {
-	return ctx.at && ctx.shared.template.blocks.get(ctx.at.unit);
+	return ctx.at && ctx.shared.own.blocks.get(ctx.at.unit);
 }
 
 /** The code for `super()` or `self.name()`; undefined for an ordinary name. */
@@ -347,8 +364,12 @@ function syncCounter(parent: EmitCtx, child: EmitCtx): void {
 	parent.varCounter = child.varCounter;
 }
 
+function importedNames({ alias, names }: JinjaImport): string[] {
+	return alias === undefined ? names.map((name) => name.alias) : [alias];
+}
+
 /**
- * Collect all Jinja variable names assigned (`set`, `setBlock`, `macro`) in
+ * Collect all Jinja variable names assigned (`set`, `setBlock`, `macro`, `import`) in
  * the current Jinja scope — recursing into `if`/`elif`/`else` (which do NOT
  * create a new scope in Jinja2) and stopping at scope-creating blocks (`for`,
  * `with`, `macro`, `call`, `setBlock`, `filter`).
@@ -363,6 +384,11 @@ function collectScopeAssignedNames(
 			case "setBlock":
 			case "macro":
 				if (!out.has(node.name)) out.set(node.name, node.at);
+				break;
+			case "import":
+				for (const name of importedNames(node)) {
+					if (!out.has(name)) out.set(name, node.at);
+				}
 				break;
 			case "if":
 				for (const branch of node.branches) {
@@ -493,6 +519,40 @@ function bindScopeVar(name: string, rhsExpr: string, ctx: EmitCtx): void {
 		ctx.locals.set(name, jsVar);
 		ctx.scopeOwned.add(name);
 	}
+	noteName(name, ctx);
+}
+
+/** Only a name that the file set itself can be imported from it. */
+function noteName(
+	name: string,
+	ctx: EmitCtx,
+	change: "add" | "delete" = "add",
+): void {
+	const { isModule, top } = ctx.shared;
+	if (!isModule || ctx.locals.get(name) !== top.get(name)) return;
+	ctx.parts.push(`__set.${change}(${JSON.stringify(name)});`);
+}
+
+/** Without context a file runs once, and all its imports share the result. */
+function emitImportNode(node: JinjaImport, ctx: EmitCtx): void {
+	const index = [...ctx.shared.template.modules.keys()].indexOf(node.module);
+	const module = nextVar(ctx);
+	let js = `(__modules[${index}]??=__m${index}({}))`;
+	if (node.withContext) {
+		const seen = [...ctx.locals].map(
+			([name, local]) => `${JSON.stringify(name)}:${local}`,
+		);
+		js = `__m${index}({...__scope,${seen.join(",")}})`;
+	}
+	ctx.parts.push(`const ${module}=${js};`);
+	if (node.alias !== undefined) bindScopeVar(node.alias, module, ctx);
+	for (const { name, alias } of node.names) {
+		const missing = fail(`"${node.module.name}" has no name "${name}"`, ctx.at);
+		const key = JSON.stringify(name);
+		const value = `${key} in ${module}?${module}[${key}]:${missing}`;
+		bindScopeVar(alias, value, ctx);
+	}
+	for (const name of importedNames(node)) noteName(name, ctx, "delete");
 }
 
 function emitSetNode(
@@ -652,6 +712,7 @@ function emitMacroNode(
 	emitNodes(node.body, bodyCtx);
 	syncCounter(ctx, bodyCtx);
 	ctx.parts.push(`return ${bodyCtx.out};}finally{__caller=${callerJsVar};}};`);
+	noteName(node.name, ctx);
 }
 
 function emitCallNode(
@@ -815,6 +876,8 @@ function emitNode(node: JinjaAstNode, ctx: EmitCtx): void {
 		case "extends":
 			ctx.dropped = true;
 			return;
+		case "import":
+			return emitImportNode(node, ctx);
 		case "break":
 		case "continue":
 			ctx.parts.push(`${node.kind};`);
@@ -839,18 +902,85 @@ function failRun(message: string): never {
 	throw new JinjaTemplateError(message);
 }
 
+/** What an import gives: the names that the file set at its top. */
+function moduleOf(
+	file: string,
+	names: Record<string, unknown>,
+	set: Set<string>,
+): Record<PropertyKey, unknown> {
+	const module: Record<PropertyKey, unknown> = Object.create(null);
+	for (const name of set) {
+		if (!name.startsWith("_")) module[name] = names[name];
+	}
+	Object.defineProperty(module, Symbol.toPrimitive, {
+		value: () => failRun(`"${file}" is imported, so it has names but no text`),
+	});
+	return module;
+}
+
+function emitFiles(ctx: EmitCtx): void {
+	const { own, uses, isModule } = ctx.shared;
+	// The files share their names at the top, so a block of any file sees them.
+	for (const nodes of own.files) hoistScopeVars(nodes, ctx);
+	for (const nodes of own.files) {
+		ctx.dropped = isModule;
+		emitNodes(nodes, ctx);
+	}
+	// A body can add uses while this runs.
+	for (const use of uses.values()) emitBlockUse(use, ctx);
+}
+
+/** An imported file is a function in the code of the template. */
+function emitModule(
+	index: number,
+	{ name }: ModuleSource,
+	own: LinkedFiles,
+	main: EmitCtx,
+): void {
+	const locals = new Map<string, string>();
+	const ctx: EmitCtx = {
+		...main,
+		shared: newShared(main.shared.template, own, locals, main.shared.refusals),
+		use: undefined,
+		at: undefined,
+		locals,
+		scopeOwned: new Set<string>(),
+	};
+	ctx.shared.isModule = true;
+	ctx.parts.push(`function __m${index}(__scope){const __set=new Set();`);
+	emitFiles(ctx);
+	syncCounter(main, ctx);
+	const names = [...locals].map(([key, js]) => `${JSON.stringify(key)}:${js}`);
+	ctx.parts.push(
+		`return __module(${JSON.stringify(name)},{${names.join(",")}},__set);}`,
+	);
+}
+
+function newShared(
+	template: LinkedTemplate,
+	own: LinkedFiles,
+	top: Map<string, string>,
+	refusals: Refusal[],
+): SharedCtx {
+	return {
+		template,
+		own,
+		isModule: false,
+		refusals,
+		uses: new Map(),
+		top,
+		bodyIds: new Map(),
+	};
+}
+
 /** The code for the template, or null when an expression cannot be compiled. */
 function emitTemplate(ctx: EmitCtx): string | null {
-	const { files, strict } = ctx.shared.template;
+	const { strict, modules } = ctx.shared.template;
 	try {
-		// The files share their names at the top, so a block of any file sees them.
-		for (const nodes of files) hoistScopeVars(nodes, ctx);
-		for (const nodes of files) {
-			ctx.dropped = false;
-			emitNodes(nodes, ctx);
+		emitFiles(ctx);
+		for (const [index, [module, own]] of [...modules].entries()) {
+			emitModule(index, module, own, ctx);
 		}
-		// A body can add uses while this runs.
-		for (const use of ctx.shared.uses.values()) emitBlockUse(use, ctx);
 	} catch (error) {
 		if (strict || error instanceof JinjaTemplateError) throw error;
 		return null;
@@ -864,16 +994,10 @@ export function compileJinjaAstToAot(
 	helpers: CodegenHelpers,
 ): LinkedRenderer | null {
 	const locals = new Map<string, string>();
-	const shared: SharedCtx = {
-		template,
-		refusals: [],
-		uses: new Map(),
-		top: locals,
-		bodyIds: new Map(),
-	};
+	const shared = newShared(template, template, locals, []);
 	const ctx: EmitCtx = {
 		parts: [
-			'"use strict";let __out="";let __caller=undefined;let __last;let __depth=0;',
+			'"use strict";let __out="";let __caller=undefined;let __last;let __depth=0;const __modules=[];',
 		],
 		shared,
 		use: undefined,
@@ -904,6 +1028,7 @@ export function compileJinjaAstToAot(
 			"__live",
 			"__value",
 			"__fail",
+			"__module",
 			code,
 		) as (
 			it: CodegenHelpers["isTruthy"],
@@ -918,6 +1043,7 @@ export function compileJinjaAstToAot(
 			li: (index: number) => string,
 			va: HeldOutput["value"],
 			fa: typeof failRun,
+			mo: typeof moduleOf,
 		) => string;
 		const render: LinkedRenderer["render"] = (scope, held) =>
 			fn(
@@ -933,6 +1059,7 @@ export function compileJinjaAstToAot(
 				(index) => held.live(ctx.live[index] ?? ""),
 				held.value,
 				failRun,
+				moduleOf,
 			);
 		return { render, refusals: shared.refusals };
 	} catch (error) {

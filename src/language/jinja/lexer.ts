@@ -7,6 +7,7 @@ import {
 } from "../../heldText";
 import { hasNestedPlaceholder, scanPlaceholders } from "../../placeholders";
 import { isBlockCall } from "./blockCalls";
+import type { ModuleSource } from "./imports";
 
 const ENDRAW_TAG_RE = /\{%(-?)\s*endraw\s*(-?)%\}/g;
 
@@ -36,7 +37,14 @@ export type TemplateToken =
 	| { type: "text"; value: string }
 	| { type: "live"; value: string }
 	| { type: "output"; expr: string; at: Place }
-	| { type: "statement"; tag: string; payload: string; at: Place }
+	| {
+			type: "statement";
+			tag: string;
+			payload: string;
+			at: Place;
+			/** The file of an `import` or `from` tag */
+			module?: ModuleSource;
+	  }
 	/** Around the tokens of an included file */
 	| { type: "file"; edge: "start" | "end" };
 
