@@ -269,6 +269,14 @@ it("a value in a placeholder of a parent does not choose its kind", async () => 
 	);
 });
 
+it("a value in a placeholder of a child does not choose its kind", async () => {
+	write({ "plain.j2": `P${block("")}` });
+	const body = `${raw("{{")}{{ x }}${raw("}}")}`;
+	expect(
+		await failure(child("plain.j2", block(body)), { x: "command:own" }),
+	).toStartWith("A value cannot choose the kind of a placeholder");
+});
+
 it("only calls inside each other count for the limit", async () => {
 	const template = `{% for i in xs %}${block("x")}{{ self.a() }}{% endfor %}`;
 	const xs = Array.from({ length: 300 }, (_, i) => i);
