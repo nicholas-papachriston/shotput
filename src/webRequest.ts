@@ -71,7 +71,8 @@ async function publicAddresses(
 
 /**
  * Send one request to this address. The server sees the name of the URL, and
- * its certificate must be for that name.
+ * its certificate must be for that name. Each request has a connection of its
+ * own, so no other name and no other login ever uses it.
  */
 export function requestAddress(
 	url: URL,
@@ -87,7 +88,13 @@ export function requestAddress(
 		url.protocol === "https:" && isIP(host) === 0
 			? { ...init.tls, serverName: host.replace(/\.$/, "") }
 			: init.tls;
-	return fetch(target.href, { ...init, headers, tls, redirect: "manual" });
+	return fetch(target.href, {
+		...init,
+		headers,
+		tls,
+		keepalive: false,
+		redirect: "manual",
+	});
 }
 
 /** The next address is tried only when there was no answer from this one. */
