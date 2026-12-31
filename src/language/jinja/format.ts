@@ -23,8 +23,8 @@ interface Style {
 /** JavaScript writes at most 100 digits. */
 const MAX_DIGITS = 100;
 
-function checkDigits(digits: number): number {
-	if (digits <= MAX_DIGITS) return digits;
+export function checkDigits(digits: number): number {
+	if (Math.abs(digits) <= MAX_DIGITS) return digits;
 	throw new JinjaValueError(`A number can have at most ${MAX_DIGITS} digits`);
 }
 
@@ -64,32 +64,38 @@ function general(value: number, { precision, alternate }: Style): string {
 	return alternate ? text : withoutZeros(text);
 }
 
-const BASES: Record<string, [base: number, sign: string]> = {
-	x: [16, "0x"],
-	o: [8, "0o"],
-	b: [2, "0b"],
-};
+/** `#` keeps the point of a number without decimals. */
+const withPoint = (text: string, { alternate }: Style): string =>
+	alternate && !text.includes(".") ? text.replace(/(?=e|$)/, ".") : text;
 
-function wholeText(value: number, { type, alternate }: Style): string {
+const BASES: Record<string, number> = { x: 16, o: 8, b: 2 };
+
+function wholeText(value: number, { type, precision = 0 }: Style): string {
 	if (!Number.isInteger(value)) {
 		throw new JinjaValueError(`"${type}" needs a whole number`);
 	}
-	const [base, sign] = BASES[type] ?? [10, ""];
-	return (alternate ? sign : "") + BigInt(value).toString(base);
+	const digits = BigInt(value).toString(BASES[type] ?? 10);
+	return digits.padStart(checkDigits(precision), "0");
 }
 
 /** The text of a number of 0 or more */
 function digitsOf(value: number, style: Style): string {
 	const { type, precision = 6 } = style;
 	if (type === "%") return `${digitsOf(value * 100, { ...style, type: "f" })}%`;
-	if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : "inf";
+	const isWhole = type === "d" || type in BASES;
+	if (!Number.isFinite(value) && !isWhole) {
+		return Number.isNaN(value) ? "nan" : "inf";
+	}
 	switch (type) {
 		case "f":
-			return fixed(value, precision);
+			return withPoint(fixed(value, precision), style);
 		case "e":
-			return withExponent(value.toExponential(checkDigits(precision)));
+			return withPoint(
+				withExponent(value.toExponential(checkDigits(precision))),
+				style,
+			);
 		case "g":
-			return general(value, style);
+			return withPoint(general(value, style), style);
 		case "":
 			return style.precision === undefined
 				? String(value)
@@ -101,21 +107,45 @@ function digitsOf(value: number, style: Style): string {
 
 const NUMBER_TYPES = new Set(["", "d", "f", "e", "g", "x", "o", "b", "%"]);
 
-/** The sign and the digits, apart for zeros between them */
-function numberParts(value: number, style: Style): [string, string] {
+/**
+ * Put `group` between the digits, from the right. `width` is how long the text
+ * gets with zeros in front; the zeros are in groups too.
+ */
+function groupDigits(text: string, style: Style, width: number): string {
+	const { group, type } = style;
+	if (!group) return text;
+	const isBase = type in BASES;
+	if (isBase && group === ",") {
+		throw new JinjaValueError(`"," cannot stand with "${type}"`);
+	}
+	const size = isBase ? 4 : 3;
+	const [whole = ""] = (isBase ? /^[\da-f]+/ : /^\d*/).exec(text) ?? [];
+	if (whole === "") return text;
+	const room = width - (text.length - whole.length);
+	const count = Math.floor((room * size) / (size + 1)) + 1;
+	const digits = whole.padStart(count, "0");
+	const first = digits.length % size || size;
+	const groups = [digits.slice(0, first)];
+	for (let i = first; i < digits.length; i += size) {
+		groups.push(digits.slice(i, i + size));
+	}
+	return groups.join(group) + text.slice(whole.length);
+}
+
+/** What stands before the digits, and the digits: zeros go between them. */
+function numberParts(value: number, style: Style, width = 0): [string, string] {
 	const type = style.type.toLowerCase();
 	if (!NUMBER_TYPES.has(type)) {
 		throw new JinjaValueError(`"${style.type}" is no way to write a number`);
 	}
 	const sign = value < 0 ? "-" : (style.plus ?? "");
-	const digits = digitsOf(Math.abs(value), { ...style, type });
-	const { group } = style;
-	const grouped = group
-		? digits.replace(/^\d+/, (whole) =>
-				whole.replace(/\B(?=(?:\d{3})+$)/g, group),
-			)
-		: digits;
-	return [sign, type === style.type ? grouped : grouped.toUpperCase()];
+	const prefix = style.alternate && type in BASES ? `0${type}` : "";
+	const plain = digitsOf(Math.abs(value), { ...style, type });
+	const room = width - sign.length - prefix.length;
+	const digits = groupDigits(plain, { ...style, type }, room);
+	return type === style.type
+		? [sign + prefix, digits]
+		: [sign + prefix.toUpperCase(), digits.toUpperCase()];
 }
 
 interface Box {
@@ -160,6 +190,9 @@ const digitsIn = (text: string | undefined): number | undefined =>
 	text === undefined ? undefined : Number(text);
 
 // --- % ----------------------------------------------------------------------
+
+/** The name can come from a value, so it is not shown. */
+const NO_VALUE = "A value for this text is missing";
 
 type ReadKey = (target: unknown, key: unknown) => unknown;
 
@@ -246,7 +279,7 @@ export function formatPercent(
 		if (type === "%") return "%";
 		const named = name === undefined ? undefined : readKey(value, name);
 		if (named !== undefined) return percentPart(named, part);
-		throw new JinjaValueError(`There is no value "${name}" for this text`);
+		throw new JinjaValueError(NO_VALUE);
 	});
 }
 
@@ -282,14 +315,19 @@ function formatNumber(value: number, style: StyleParts): string {
 		align: style.align ?? (zero ? "=" : ">"),
 		fill: style.fill ?? (zero ? "0" : " "),
 	};
-	const parts = numberParts(value, {
+	if (digits !== undefined && "dxob".includes(type.toLowerCase() || "f")) {
+		throw new JinjaValueError(`"${type}" takes no number of decimals`);
+	}
+	checkSize(box.width);
+	const hasZeros = box.align === "=" && box.fill === "0";
+	const written = {
 		type,
 		precision: digitsIn(digits),
 		alternate: style.alternate !== undefined,
 		plus: plus === "-" ? "" : (plus ?? ""),
 		group: group ?? "",
-	});
-	return boxed(parts, box);
+	};
+	return boxed(numberParts(value, written, hasZeros ? box.width : 0), box);
 }
 
 export function formatValue(value: unknown, written: string): string {
@@ -319,7 +357,7 @@ function readField(start: unknown, path: string, readKey: ReadKey): unknown {
 		const key = part.startsWith(".") ? part.slice(1) : part.slice(1, -1);
 		value = readKey(value, /^\d+$/.test(key) ? Number(key) : key);
 		if (value === undefined) {
-			throw new JinjaValueError(`There is no "${key}" for this text`);
+			throw new JinjaValueError(NO_VALUE);
 		}
 	}
 	return value;
@@ -332,13 +370,19 @@ export function formatBraces(
 	readKey: ReadKey,
 ): string {
 	let used = 0;
+	let hasPlaces = false;
 	const valueOf = (name: string): unknown => {
+		if (name !== "" && !/^\d+$/.test(name)) {
+			if (Object.hasOwn(names, name)) return readKey(names, name);
+			throw new JinjaValueError(NO_VALUE);
+		}
+		hasPlaces ||= name !== "";
+		if (hasPlaces && (name === "" || used > 0)) {
+			throw new JinjaValueError("{ } and { } with a place do not go together");
+		}
 		const at = name === "" ? used++ : Number(name);
-		if (Number.isInteger(at) ? at < values.length : Object.hasOwn(names, name))
-			return Number.isInteger(at) ? values[at] : readKey(names, name);
-		throw new JinjaValueError(
-			`There is no value "${name || at}" for this text`,
-		);
+		if (at < values.length) return values[at];
+		throw new JinjaValueError(NO_VALUE);
 	};
 	return replaceParts(text, FIELD, (all, field) => {
 		if (all === "{{") return "{";

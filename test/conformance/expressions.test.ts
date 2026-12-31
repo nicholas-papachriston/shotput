@@ -54,6 +54,18 @@ const DIFFERENCES: Difference[] = [
 		),
 	},
 	{
+		reason: "no text is marked as safe, so escape changes it",
+		covers: only("'<a>'|tojson|e", "'<a>'|safe|e"),
+	},
+	{
+		reason: "a missing value is an empty text for a filter that makes a text",
+		covers: only("q|truncate(5) is defined"),
+	},
+	{
+		reason: "more than 100 decimals, and a base that no number has, are errors",
+		covers: only("2.5|round(400)", "'9'|int(0,1)", "'9'|int(0,37)"),
+	},
+	{
 		reason: "none has no items, as a missing value; it is not an error",
 		covers: only("none|length", "none|list"),
 	},

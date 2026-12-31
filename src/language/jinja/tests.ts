@@ -94,7 +94,7 @@ export function applyTest(
 ): boolean {
 	const test = TESTS.get(name);
 	if (test === undefined) {
-		throw new JinjaValueError(`There is no test "${name}"`);
+		throw new JinjaValueError("There is no test with this name");
 	}
 	if (args.length !== test.args) {
 		throw new JinjaValueError(

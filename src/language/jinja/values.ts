@@ -228,9 +228,12 @@ export function readPath(target: unknown, path: unknown): unknown {
 }
 
 /** `ns.key = value`. A blocked key is refused before the run. */
+/** A template sets keys only on these, never on the data of the caller. */
+const namespaces = new WeakSet<Dict>();
+
 export function writeKey(target: unknown, key: string, value: unknown): void {
-	if (!isDict(target)) {
-		throw new JinjaValueError(`"${key}" cannot be set on ${typeName(target)}`);
+	if (!isDict(target) || !namespaces.has(target)) {
+		throw new JinjaValueError(`"${key}" can only be set on a namespace()`);
 	}
 	target[key] = value;
 }
@@ -307,7 +310,6 @@ export function isEqual(left: unknown, right: unknown, depth = 0): boolean {
 	);
 }
 
-/** Below 0 when `left` comes first. NaN when no order holds. */
 /** A number that is none (NaN) is neither before nor after another one. */
 function orderNumbers(a: number, b: number): number {
 	if (a === b) return 0;
@@ -315,6 +317,7 @@ function orderNumbers(a: number, b: number): number {
 	return a > b ? 1 : Number.NaN;
 }
 
+/** Below 0 when `left` comes first. NaN when no order holds. */
 export function order(left: unknown, right: unknown, depth = 0): number {
 	if (typeof left === "number" && typeof right === "number") {
 		return orderNumbers(left, right);
@@ -419,6 +422,13 @@ function joinOrRepeat(op: MathOp, left: unknown, right: unknown): unknown {
 }
 
 /** Rounds down, and the rest has the sign of the right side, as in Python. */
+/** By the rest, as in Python: 5 // 0.1 is 49, because 0.1 is a bit more. */
+function floorDivide(a: number, b: number): number {
+	const rest = a % b;
+	const whole = Math.round((a - rest) / b);
+	return rest !== 0 && rest < 0 !== b < 0 ? whole - 1 : whole;
+}
+
 function calculate(op: MathOp, a: number, b: number): number {
 	if (b === 0 && (op === "/" || op === "//" || op === "%")) {
 		throw new JinjaValueError("A number cannot be divided by zero");
@@ -433,7 +443,7 @@ function calculate(op: MathOp, a: number, b: number): number {
 		case "/":
 			return a / b;
 		case "//":
-			return Math.floor(a / b);
+			return floorDivide(a, b);
 		case "%": {
 			const rest = a % b;
 			return rest !== 0 && rest < 0 !== b < 0 ? rest + b : rest;
@@ -644,6 +654,12 @@ function dict(...args: unknown[]): Dict {
 	return makeDict([...pairs, ...Object.entries(names ?? {})]);
 }
 
+function namespace(...args: unknown[]): Dict {
+	const made = dict(...args);
+	namespaces.add(made);
+	return made;
+}
+
 function cycler(...items: unknown[]): Dict {
 	if (items.length === 0) throw new JinjaValueError('"cycler" needs a value');
 	const state: Dict = { current: items[0] };
@@ -673,11 +689,11 @@ function joiner(separator: unknown = ", "): Method {
 const GLOBALS = new Map<string, Method>([
 	["range", range],
 	["dict", dict],
-	["namespace", dict],
+	["namespace", namespace],
 	["cycler", cycler],
 	["joiner", joiner],
 ]);
-takesNames.add(dict);
+takesNames.add(dict).add(namespace);
 
 /** A name of the template. A name of the context hides a function of Jinja2. */
 export function readName(scope: Dict, name: string): unknown {

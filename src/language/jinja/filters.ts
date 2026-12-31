@@ -11,7 +11,7 @@ import {
 	textOf,
 	typeName,
 } from "./checks";
-import { fixed, formatList, formatPercent } from "./format";
+import { checkDigits, fixed, formatList, formatPercent } from "./format";
 import { applyTest } from "./tests";
 import {
 	capitalize,
@@ -259,11 +259,13 @@ const numberFor = (name: string, value: unknown): number => {
 
 function round(value: unknown, precision: unknown, method: unknown): number {
 	const number = numberFor("round", value);
-	const digits = argCount(precision);
+	const digits = checkDigits(argCount(precision));
 	if (!Number.isFinite(number)) return number;
 	if (method === "ceil" || method === "floor") {
 		const factor = 10 ** digits;
-		return Math[method](number * factor) / factor;
+		const scaled = number * factor;
+		if (Number.isFinite(scaled)) return Math[method](scaled) / factor;
+		throw new JinjaValueError("This number is too large to round");
 	}
 	if (method !== "common") {
 		throw new JinjaValueError('"round" knows "common", "ceil" and "floor"');
@@ -274,6 +276,7 @@ function round(value: unknown, precision: unknown, method: unknown): number {
 	return sign * Number(fixed(Math.abs(number) / factor, 0)) * factor;
 }
 
+/** One way to read each digit: two would be slow on a long text of digits. */
 const FLOAT =
 	/^[+-]?(?:\d+(?:_\d+)*(?:\.(?:\d+(?:_\d+)*)?)?|\.\d+(?:_\d+)*)(?:[eE][+-]?\d+)?$/;
 const WORDS: Record<string, number> = {
@@ -434,11 +437,13 @@ function jsonOf(value: unknown, style: JsonStyle, depth = 0): string {
 	const inner = (item: unknown): string => jsonOf(item, style, depth + 1);
 	if (value === null || typeof value === "boolean") return String(value);
 	if (typeof value === "string") return jsonText(value);
-	if (typeof value === "bigint") return String(value);
-	if (typeof value === "number") {
+	if (typeof value === "bigint" || typeof value === "number") {
 		return String(value);
 	}
-	if (value instanceof Date) return jsonText(textOf(value.toJSON()));
+	if (value instanceof Date) {
+		const text = value.toJSON() as string | null;
+		return text === null ? "null" : jsonText(text);
+	}
 	if (Array.isArray(value) || value instanceof Set) {
 		return jsonRow(["[", "]"], [...value].map(inner), style, depth);
 	}
@@ -724,7 +729,7 @@ export function applyFilter(
 	if (open !== undefined) return open(value, args, names);
 	const filter = FILTERS.get(name);
 	if (filter === undefined) {
-		throw new JinjaValueError(`There is no filter "${name}"`);
+		throw new JinjaValueError("There is no filter with this name");
 	}
 	return filter.run(value, ...argumentsOf(name, filter.params, args, names));
 }

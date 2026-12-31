@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { shotput } from "../../src";
+import { compileShotputTemplate, shotput } from "../../src";
 import { filterNames } from "../../src/language/jinja/filters";
 
 const run = (template: string, context: Record<string, unknown> = {}) =>
@@ -102,10 +102,13 @@ describe("a filter, method or format has a largest size", () => {
 		"{{ [1]|slice(1000001) }}",
 		"{{ [1]|tojson(1000001) }}",
 		"{{ [[1], [2]]|tojson(200000) }}",
+		"{{ rows|tojson }}",
 		"{{ range(2000)|join('x' * 1000) }}",
 		"{{ ('x' * 1000).join('y' * 2000) }}",
 	])("%s", async (template) => {
-		expect(await message(template)).toBe(tooLarge);
+		const row = Array.from({ length: 1000 }, () => 1);
+		const rows = Array.from({ length: 1000 }, () => row);
+		expect(await message(template, { rows })).toBe(tooLarge);
 	});
 
 	it("reads a long text with many open names in one pass", async () => {
@@ -139,13 +142,72 @@ describe("arguments", () => {
 			"{{ '%s%s'|format(1, a=2) }}",
 			'"format" takes arguments with names or without, not both',
 		],
-		["{{ [1]|map('nope') }}", 'There is no filter "nope"'],
-		["{{ [1]|select('nope') }}", 'There is no test "nope"'],
+		["{{ [1]|map(pw) }}", "There is no filter with this name"],
+		["{{ [1]|select(pw) }}", "There is no test with this name"],
+		["{{ '{0[secret]}'.format({}) }}", "A value for this text is missing"],
+		["{{ '{secret}'.format() }}", "A value for this text is missing"],
+		["{{ '%(secret)s' % {} }}", "A value for this text is missing"],
+		["{{ '{x}'.format_map([1]) }}", '"format_map" needs a dict'],
+		[
+			"{{ [1]|map(attribute='a', x=1) }}",
+			'"map" needs the name of a filter or attribute',
+		],
+		["{{ 1|int(0, 37) }}", '"int" needs a base from 2 to 36'],
+		["{{ '%x' % 1.5 }}", '"x" needs a whole number'],
+		["{{ '{:d}'.format(1.5) }}", '"d" needs a whole number'],
+		["{{ '%.101f' % 1 }}", "A number can have at most 100 digits"],
+		["{{ 1|round(101) }}", "A number can have at most 100 digits"],
+		["{{ 1|round(-101, 'ceil') }}", "A number can have at most 100 digits"],
+		["{{ huge|round(100, 'floor') }}", "This number is too large to round"],
+		["{{ deep|tojson }}", "A value can have at most 100 levels"],
 		["{{ '%s%s' % 'a' }}", "There are not enough values for this text"],
 		["{{ q|int(3) }}", '"int" does not work with a missing value'],
 	])("%s", async (template, expected) => {
-		expect(await message(template)).toBe(`template:1: ${expected}`);
+		const deep: unknown[] = [];
+		deep.push(deep);
+		const context = { pw: "hunter2", huge: 1e300, deep };
+		expect(await message(template, context)).toBe(`template:1: ${expected}`);
 	});
+});
+
+it("tojson leaves out a missing value, and a bad date is null", async () => {
+	const context = { v: { a: undefined, b: new Date(Number.NaN) } };
+	expect(await text("{{ v|tojson }}", context)).toBe('{"b": null}');
+});
+
+it("writes all digits of a large number", async () => {
+	expect(await text("{{ '%.1f' % 1e22 }}")).toBe("10000000000000000000000.0");
+});
+
+describe("set writes a key only on a namespace", () => {
+	it.each([
+		"{% set u.a = 7 %}",
+		"{% set d = {} %}{% set d.a = 7 %}",
+		"{% set d = dict(a=1) %}{% set d.a = 7 %}",
+		"{% for x in [1] %}{% set loop.a = 7 %}{% endfor %}",
+		"{% set d = namespace(u=u).u %}{% set d.a = 7 %}",
+	])("%s", async (template) => {
+		const context = { u: { a: 1 } };
+		expect(await message(template, context)).toBe(
+			'template:1: "a" can only be set on a namespace()',
+		);
+		expect(context).toEqual({ u: { a: 1 } });
+	});
+
+	it("keeps the data that a namespace is made of", async () => {
+		const context = { u: { a: 1 } };
+		const template = "{% set n = namespace(u) %}{% set n.a = 7 %}{{ n.a }}";
+		expect(await text(template, context)).toBe("7");
+		expect(context).toEqual({ u: { a: 1 } });
+	});
+});
+
+it("a template that is compiled before the run cannot include a file", () => {
+	expect(() =>
+		compileShotputTemplate("{% include 'a.j2' %}", {
+			templateSyntax: "jinja2",
+		}),
+	).toThrow("does not support extends/import/include");
 });
 
 describe("only one function reads the keys of a value", () => {

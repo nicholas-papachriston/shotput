@@ -121,8 +121,9 @@ An expression follows the rules of Jinja2 for its values:
 - A filter, test or tag that does not exist is an error, also in a branch that does not run. So is a tag without its end.
 - A filter reads its arguments by place or by name, as in Jinja2. An argument that it does not have is an error.
 - One operation makes a text or a list of at most 1,000,000 parts.
+- `{% set a.b = 1 %}` works only for an `a` that `namespace()` made. A template does not set keys on the data that it gets.
 - An object shows only its own keys. The names `constructor`, `prototype` and `__proto__` are never shown.
 
-These things differ from CPython Jinja2: `true` and `false` print in lower case, `none` prints nothing, `2.0` prints `2`, a list prints its items with commas, and a key of a missing value is missing too. The filters `attr`, `filesizeformat`, `forceescape`, `pprint`, `random`, `striptags`, `urlencode`, `urlize`, `wordwrap` and `xmlattr`, the tests `escaped`, `filter` and `test`, and the formats `%r`, `%c`, `{!r}` and a width in `{ }` inside of `{ }` do not exist. The full list is in `test/conformance/expressions.test.ts`.
+These things differ from CPython Jinja2: `true` and `false` print in lower case, `none` prints nothing, `2.0` prints `2`, a list prints its items with commas, and a key of a missing value is missing too. No text is marked as safe, so `x|tojson|e` and `x|safe|e` are escaped. The filters `attr`, `filesizeformat`, `forceescape`, `pprint`, `random`, `striptags`, `urlencode`, `urlize`, `wordwrap` and `xmlattr`, the tests `escaped`, `filter` and `test`, and the formats `%r`, `%c`, `{!r}` and a width in `{ }` inside of `{ }` do not exist. The full list is in `test/conformance/expressions.test.ts`.
 
 Conformance coverage is validated against CPython Jinja2 using fixtures in `test/conformance/fixtures` and the Python renderer `test/conformance/jinja2_render.py`.

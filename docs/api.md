@@ -141,7 +141,7 @@ Use Jinja syntax for the main template by setting `templateSyntax("jinja2")` or 
 
 Supported tags include `if/elif/else`, `for/else`, `for ... if`, `break`, `continue`, `set` (also as a block), `with`, `macro`, `call`, `filter`, `raw`, `include`, `extends`, `block`, `import`, and `from`. A `-` inside a delimiter removes the white space on that side.
 
-Names follow Jinja2: `if` has no scope of its own, `for` and `with` have one, and `namespace(...)` holds values that a loop changes. A name comes from the context. JavaScript globals such as `Math` or `JSON`, arrow functions and template strings are not part of the expression syntax: compute such a value in your own code and pass it in the context.
+Names follow Jinja2: `if` has no scope of its own, `for` and `with` have one, and `namespace(...)` holds values that a loop changes; `set` can write a key only there. A name comes from the context. JavaScript globals such as `Math` or `JSON`, arrow functions and template strings are not part of the expression syntax: compute such a value in your own code and pass it in the context.
 
 The [README](../README.md#jinja2-support-scope) has the list of filters, tests and methods. `sort`, `unique`, `min`, `max`, `sum`, `join`, `map`, `selectattr`, `rejectattr` and `groupby` read a key of each item with `attribute`, and a path such as `owner.name` too. `groupby` sorts its groups; each one is a pair, and has the names `grouper` and `list`. `tojson` writes `<`, `>`, `&` and `'` as `\u003c` and so on, so its text can stand in a script. `escape` changes a text for HTML; `safe` changes nothing, because no text is escaped by itself. The macro of a `call` tag has to use `caller()`.
 

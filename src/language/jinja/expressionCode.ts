@@ -44,7 +44,6 @@ export interface BlockCall {
 }
 
 export interface CodeContext {
-	/** The variables of the code, by their name in the template */
 	/** The JS variable of a name; undefined for a name of the context */
 	local(name: string): string | undefined;
 	hasFilter(name: string): boolean;
