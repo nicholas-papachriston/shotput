@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 try:
-    from jinja2 import Environment
+    from jinja2 import DictLoader, Environment
 except ImportError:
     print("Missing dependency: jinja2. Install with `uv add jinja2` or `pip install jinja2`.", file=sys.stderr)
     sys.exit(1)
@@ -22,6 +22,7 @@ def load_cases():
     for path in sorted(FIXTURES_DIR.glob("*.json")):
         data = json.loads(path.read_text())
         cases = data.get("cases", [])
+        files = data.get("files", {})
         for case in cases:
             case_name = case["name"]
             all_cases.append(
@@ -30,6 +31,7 @@ def load_cases():
                     "name": case_name,
                     "template": case["template"],
                     "context": case.get("context", {}),
+                    "files": files,
                 }
             )
     return all_cases
@@ -44,11 +46,11 @@ def main():
     )
     args = parser.parse_args()
 
-    env = Environment(autoescape=False)
     cases = load_cases()
     expected = {}
 
     for case in cases:
+        env = Environment(autoescape=False, loader=DictLoader(case["files"]))
         rendered = env.from_string(case["template"]).render(**case["context"])
         expected[case["id"]] = rendered
 

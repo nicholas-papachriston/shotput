@@ -132,6 +132,12 @@ describe("shell placeholders written in the template run", () => {
 		],
 		["in a Jinja include", '{% include "inc.sh" %}', "I", jinja],
 		[
+			"with an include tag that raw text shows",
+			raw("{{shell:echo {% include x %}}}"),
+			"{% include x %}",
+			jinja,
+		],
+		[
 			"across neighbouring raw text",
 			`${raw("{{shell:printf ")}{# note #}${raw("1}}")}`,
 			"1",
@@ -212,11 +218,6 @@ describe("a shell placeholder with something inserted fails the run", () => {
 		[
 			"Jinja tag",
 			`${raw("{{shell:echo ")}{% if x %}1{% endif %}${raw("}}")}`,
-			jinja,
-		],
-		[
-			"Jinja include",
-			'{% raw %}{{shell:echo {% include "inc.txt" %}}}{% endraw %}',
 			jinja,
 		],
 		[

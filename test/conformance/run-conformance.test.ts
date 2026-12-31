@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shotput } from "../../src";
 
@@ -10,6 +11,8 @@ interface FixtureCase {
 }
 
 interface FixtureBundle {
+	/** The files that the templates of this bundle name */
+	files?: Record<string, string>;
 	cases: FixtureCase[];
 }
 
@@ -17,12 +20,16 @@ const CONFORMANCE_DIR = join(process.cwd(), "test/conformance");
 const FIXTURES_DIR = join(CONFORMANCE_DIR, "fixtures");
 const PYTHON_RENDER_SCRIPT = join(CONFORMANCE_DIR, "jinja2_render.py");
 
-async function loadFixtures(): Promise<
-	Array<{ id: string; data: FixtureCase }>
-> {
+interface LoadedFixture {
+	id: string;
+	data: FixtureCase;
+	files: Record<string, string>;
+}
+
+async function loadFixtures(): Promise<LoadedFixture[]> {
 	const entries = await readdir(FIXTURES_DIR);
 	const jsonFiles = entries.filter((entry) => entry.endsWith(".json"));
-	const out: Array<{ id: string; data: FixtureCase }> = [];
+	const out: LoadedFixture[] = [];
 
 	for (const file of jsonFiles) {
 		const raw = await readFile(join(FIXTURES_DIR, file), "utf8");
@@ -32,11 +39,30 @@ async function loadFixtures(): Promise<
 			out.push({
 				id: `${suiteName}:${testCase.name}`,
 				data: testCase,
+				files: bundle.files ?? {},
 			});
 		}
 	}
 
 	return out;
+}
+
+async function renderFixture({ data, files }: LoadedFixture) {
+	const dir = await mkdtemp(join(tmpdir(), "shotput-conformance-"));
+	try {
+		for (const [name, text] of Object.entries(files)) {
+			await Bun.write(join(dir, name), text);
+		}
+		return await shotput()
+			.templateSyntax("jinja2")
+			.templateDir(dir)
+			.allowedBasePaths([dir])
+			.template(data.template)
+			.context(data.context ?? {})
+			.run();
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 }
 
 async function renderWithPythonJinja2(): Promise<Record<string, string>> {
@@ -82,12 +108,7 @@ describe("jinja2 conformance against CPython Jinja2", () => {
 				);
 			}
 
-			const result = await shotput()
-				.templateSyntax("jinja2")
-				.template(fixture.data.template)
-				.context(fixture.data.context ?? {})
-				.run();
-
+			const result = await renderFixture(fixture);
 			if (result.error !== undefined) {
 				mismatches.push(
 					`${fixture.id}: shotput error: ${result.error.message ?? String(result.error)}`,

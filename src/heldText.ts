@@ -100,6 +100,14 @@ function blockRefusal(tag: string): Refusal {
 	};
 }
 
+/** A placeholder that a block or a file begins and does not end. */
+export function crossingRefusal(open: string): Refusal {
+	return {
+		kind: "block",
+		message: `A placeholder has to begin and end in the same block of one file. ${shown(open)}`,
+	};
+}
+
 export type TemplatePiece =
 	| { kind: "text"; value: string }
 	| { kind: "live"; value: string };
@@ -184,6 +192,20 @@ const BRACE = /[{}]/;
 
 function isSameList(a: string[], b: string[]): boolean {
 	return a.length === b.length && a.every((text, i) => text === b[i]);
+}
+
+/** Refuse the placeholders that run and that go over one of the positions. */
+export function refuseCut(text: string, positions: number[]): Refusal[] {
+	const refusals: Refusal[] = [];
+	for (const { start, end } of scanPlaceholders(text).spans) {
+		const placeholder = text.slice(start, end);
+		const kind = liveKind(placeholderPath(placeholder));
+		if (kind === undefined) continue;
+		if (positions.some((position) => start < position && position < end)) {
+			refusals.push(insertedRefusal(kind, placeholder));
+		}
+	}
+	return refusals;
 }
 
 export type HeldPiece = {

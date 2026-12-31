@@ -221,7 +221,7 @@ describe("jinja2 template syntax", () => {
 		expect(out.content).toBe("XY");
 	});
 
-	it("stops deep include expansion at max depth safely", async () => {
+	it("fails the run at more than ten levels of include", async () => {
 		const tmp = mkdtempSync(join("/tmp", "shotput-jinja-"));
 		try {
 			for (let i = 0; i < 12; i++) {
@@ -237,8 +237,10 @@ describe("jinja2 template syntax", () => {
 				.templateFile("f0.jinja")
 				.allowedBasePaths([tmp])
 				.run();
-			expect(out.error).toBeUndefined();
-			expect(out.content).toBe("");
+			expect(out.content).toBeUndefined();
+			expect(out.error?.message).toBe(
+				"f10.jinja:1: Maximum Jinja template composition depth (10) exceeded",
+			);
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
 		}
