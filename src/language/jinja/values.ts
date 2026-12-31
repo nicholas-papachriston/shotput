@@ -297,13 +297,47 @@ const DATE_METHODS: Methods<Date> = {
 	getSeconds: (date) => date.getSeconds(),
 };
 
+/** These methods take a value as it is, also a missing one. */
+const TAKES_MISSING = new Set([
+	"append",
+	"push",
+	"includes",
+	"indexOf",
+	"concat",
+	"get",
+	"has",
+]);
+
+/** The errors of JavaScript for a number or date can show an argument. */
+function run<T>(
+	method: (value: T, ...args: unknown[]) => unknown,
+	value: T,
+	key: string,
+	args: unknown[],
+): unknown {
+	if (args.includes(undefined) && !TAKES_MISSING.has(key)) {
+		throw new JinjaValueError(`"${key}" does not work with a missing value`);
+	}
+	if (typeof value !== "number" && !(value instanceof Date)) {
+		return method(value, ...args);
+	}
+	try {
+		return method(value, ...args);
+	} catch (error) {
+		if (error instanceof JinjaValueError) throw error;
+		throw new JinjaValueError(
+			`"${key}" does not work with this value or these arguments`,
+		);
+	}
+}
+
 function bind<T>(
 	methods: Methods<T>,
 	value: T,
 	key: string,
 ): Method | undefined {
 	const method = Object.hasOwn(methods, key) ? methods[key] : undefined;
-	return method && ((...args) => method(value, ...args));
+	return method && ((...args) => run(method, value, key, args));
 }
 
 function methodOf(target: unknown, key: string): Method | undefined {
@@ -352,7 +386,6 @@ export function readKey(target: unknown, key: unknown): unknown {
 	if (isRow && typeof key === "number") return placeIn(target, key);
 	const own = typeof target === "object" ? ownKey(target, key) : undefined;
 	if (own !== undefined || typeof key !== "string") return own;
-	if (isBlockedKey(key)) return undefined;
 	return sizeOf(target, key) ?? methodOf(target, key);
 }
 
@@ -366,12 +399,11 @@ export function readPath(target: unknown, path: unknown): unknown {
 	return value;
 }
 
-/** `ns.key = value` */
+/** `ns.key = value`. A blocked key is refused before the run. */
 export function writeKey(target: unknown, key: string, value: unknown): void {
 	if (!isDict(target)) {
 		throw new JinjaValueError(`"${key}" cannot be set on ${typeName(target)}`);
 	}
-	if (isBlockedKey(key)) return;
 	target[key] = value;
 }
 
@@ -532,6 +564,7 @@ export function compareRow(
 function repeat(value: unknown, times: number): unknown {
 	if (typeof value === "string") return repeatText(value, times);
 	if (!Array.isArray(value)) return undefined;
+	if (value.length === 0) return [];
 	checkSize(value.length * times);
 	const out: unknown[] = [];
 	for (let i = 0; i < times; i++) {
@@ -711,12 +744,14 @@ export function callKey(
 ): unknown {
 	const own = readKey(target, key);
 	const isHidden = typeof own !== "function" && typeof key === "string";
-	const callee =
-		isHidden && !isBlockedKey(key) ? (methodOf(target, key) ?? own) : own;
+	const callee = isHidden ? (methodOf(target, key) ?? own) : own;
 	return call(callee, target, args, names, name);
 }
 
 function range(...args: unknown[]): number[] {
+	if (args.includes(undefined)) {
+		throw new JinjaValueError('"range" does not work with a missing value');
+	}
 	const [first, second, step] = args.map((arg) => argCount(arg));
 	if (first === undefined) {
 		throw new JinjaValueError('"range" needs a number');

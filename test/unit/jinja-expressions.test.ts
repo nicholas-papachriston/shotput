@@ -158,6 +158,12 @@ describe("keys", () => {
 		expect(await failure(`{{ ${key} }}`, data)).toBe(message);
 	});
 
+	it.each(reads)("leaves the key %s out of a written dict", async (key) => {
+		const template =
+			"{% set d = {key: {'a': 1}} %}{{ d.keys()|length }}[{{ d.a }}]";
+		expect(await text(template, { key })).toBe("0[]");
+	});
+
 	it("shows only the own keys of an object and none of a function", async () => {
 		const template =
 			"[{{ o.hasOwnProperty }}{{ o.valueOf }}{{ f.call }}{{ f.name }}]";
@@ -215,6 +221,50 @@ describe("errors", () => {
 		expect(message).toStartWith('template:1: "+" does not work with a text');
 		expect(message).not.toContain("hunter2");
 	});
+
+	it("does not show the argument of a method that fails", async () => {
+		const context = { n: 1, secret: "hunter2 !", d: new Date(Number.NaN) };
+		const failed = (name: string) =>
+			`template:1: "${name}" does not work with this value or these arguments`;
+		expect(await failure("{{ n.toLocaleString(secret) }}", context)).toBe(
+			failed("toLocaleString"),
+		);
+		expect(await failure("{{ n.toFixed(500) }}", context)).toBe(
+			failed("toFixed"),
+		);
+		expect(await failure("{{ d.toISOString() }}", context)).toBe(
+			failed("toISOString"),
+		);
+	});
+
+	it("leaves the error of a function of the context as it is", async () => {
+		const f = () => {
+			throw new Error("own error");
+		};
+		expect(await failure("{{ f() }}", { f })).toBe("own error");
+	});
+
+	it.each([
+		["range(q)", "range"],
+		["range(1, q)", "range"],
+		["'a'.repeat(q)", "repeat"],
+		["'a b'.split(q)", "split"],
+		["[1].at(q)", "at"],
+		["n.toFixed(q)", "toFixed"],
+	])("%s counts with a missing value", async (expression, name) => {
+		expect(await failure(`{{ ${expression} }}`, { n: 1 })).toBe(
+			`template:1: "${name}" does not work with a missing value`,
+		);
+	});
+
+	it.each(["{{shell:date}}", "{{ ./a.md }}", "{{/etc/a.md}}", "{{~/a.md}}"])(
+		"%s names the raw block that it needs",
+		async (template) => {
+			expect(await failure(template)).toBe(
+				"template:1: A placeholder has to stand between {% raw %} and {% endraw %}",
+			);
+		},
+	);
 
 	it("names the line of the caller after a macro has ended", async () => {
 		const template =
@@ -280,10 +330,15 @@ describe("limits", () => {
 		["the length", `{{ '${"x".repeat(100_001)}' }}`],
 		["the parts", `{{ [${"1,".repeat(12_000)}] }}`],
 		["a long text", "{{ 'ab' * 1000000 }}"],
+		["a text from replace", "{{ ('a' * 1000).replace('a', 'b' * 10000) }}"],
 		["a wide text", "{{ 'a'.padStart(100000000) }}"],
 		["a long range", "{{ range(100001) }}"],
 	])("refuses %s", async (_, template) => {
 		expect(await failure(template)).toMatch(/^template:1: .* at most \d+ /);
+	});
+
+	it("makes nothing of an empty list, at once", async () => {
+		expect(await value("([] * 1000000000000000)|length")).toBe("0");
 	});
 
 	it("ends for a list that holds itself", async () => {

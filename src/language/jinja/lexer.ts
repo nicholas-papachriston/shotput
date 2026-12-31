@@ -144,6 +144,11 @@ function lineCounter(template: string): (position: number) => number {
 
 /** A placeholder outside of a raw block; no expression begins like this. */
 const PLACEHOLDER_START = /\s*(?:[a-zA-Z_]\w*:|[./~$@])/y;
+
+/** A kind such as `shell:`, or a path */
+export const isPlaceholder = (text: string): boolean =>
+	/^\s*(?:[a-zA-Z_]\w*:|(?:\.{0,2}|~)\/)/.test(text);
+
 const TAG_PART = /'(?:[^'\\]|\\[^])*'|"(?:[^"\\]|\\[^])*"|[[{(]|[\]})]|%\}/g;
 
 /**

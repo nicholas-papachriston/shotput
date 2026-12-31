@@ -20,6 +20,7 @@ import {
 	type Place,
 	type TemplateToken,
 	type TemplateUnit,
+	isPlaceholder,
 	lexTemplate,
 	separateLiveTokens,
 } from "./lexer";
@@ -90,16 +91,18 @@ const FILTERS = new Map<string, Filter>([
 	["length", { params: [], run: (value) => itemsOf(value).length }],
 ]);
 
-/** A missing value is no number, so `odd` and `even` refuse it. */
-const isDivisible = (value: unknown, by: unknown): boolean =>
-	math("%", value, by) === 0;
+/** The rest of a division. A missing value is no number and is refused. */
+const restOf = (value: unknown, by: unknown): unknown => math("%", value, by);
 
 const TESTS = new Map<string, Filter>([
-	["divisibleby", { params: ["num"], run: isDivisible }],
+	[
+		"divisibleby",
+		{ params: ["num"], run: (value, by) => restOf(value, by) === 0 },
+	],
 	["defined", { params: [], run: (value) => value !== undefined }],
 	["undefined", { params: [], run: (value) => value === undefined }],
-	["odd", { params: [], run: (value) => !isDivisible(value, 2) }],
-	["even", { params: [], run: (value) => isDivisible(value, 2) }],
+	["odd", { params: [], run: (value) => restOf(value, 2) === 1 }],
+	["even", { params: [], run: (value) => restOf(value, 2) === 0 }],
 ]);
 
 function applyFilter(
@@ -211,7 +214,10 @@ class Parser {
 		} catch (error) {
 			if (!(error instanceof ExpressionError)) throw error;
 			const before = text.slice(0, error.position).split("\n").length - 1;
-			throw new JinjaTemplateError(error.message, {
+			const message = isPlaceholder(text)
+				? "A placeholder has to stand between {% raw %} and {% endraw %}"
+				: error.message;
+			throw new JinjaTemplateError(message, {
 				unit: at.unit,
 				line: line + before,
 			});

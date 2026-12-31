@@ -57,6 +57,14 @@ const DIFFERENCES: Difference[] = [
 		covers: only("s[]", "if"),
 	},
 	{
+		reason: "2.0 is a place in a list, it is the same number as 2",
+		covers: only("xs[2 / 1]"),
+	},
+	{
+		reason: "`if` can follow a test without an argument",
+		covers: only("a is defined if b"),
+	},
+	{
 		reason: "the inner names of Python show nothing",
 		covers: (expression, _cpython, ours) =>
 			expression.includes("__class__") && ours === "",
