@@ -135,5 +135,14 @@
   "phase3_stdlib:filters_map_select_reject_sum": "ada,bob,cat|ada,cat|bob|35",
   "phase3_stdlib:filters_numeric_and_truncate_indent": "7|3.14|2:9|43|abcdefghijklmnop|a\n  b\n  c",
   "phase3_stdlib:filters_string_ops": "Hello world|Hello World|hello jinja|2|&lt;b&gt;a&amp;b&lt;/b&gt;",
+  "phase3_stdlib:set_block_key": "[1]x",
+  "phase3_stdlib:set_block_key_in_a_loop": "1;2;",
+  "phase3_stdlib:set_block_key_keeps_the_namespace": "x1",
+  "phase3_stdlib:set_block_key_with_filters": "X",
+  "phase3_stdlib:set_key_and_name": "56",
+  "phase3_stdlib:set_key_of_a_name_before_it": "3",
+  "phase3_stdlib:set_keys_in_a_loop": "4",
+  "phase3_stdlib:set_keys_swapped": "21",
+  "phase3_stdlib:set_name_and_key": "65",
   "phase3_stdlib:tests_extended": "all_ok"
 }

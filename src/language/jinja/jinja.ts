@@ -391,23 +391,22 @@ class Parser {
 
 	private parseSet(token: StatementToken): Node {
 		const { at } = token;
-		const { target, expr, filters } = this.readTag(token, (r) => {
-			const target = r.setTarget();
-			if (r.accept("=")) return { target, expr: r.values(), filters: [] };
-			return { target, filters: r.accept("|") ? r.filterCalls() : [] };
+		const { targets, expr, filters } = this.readTag(token, (r) => {
+			const targets = r.setTargets();
+			if (r.accept("=")) return { targets, expr: r.values(), filters: [] };
+			return { targets, filters: r.accept("|") ? r.filterCalls() : [] };
 		});
-		if (expr !== undefined) return { kind: "set", target, expr };
-		const names = target.kind === "names" ? target.names : [];
-		const [name] = names;
-		if (name === undefined || names.length > 1) {
+		if (expr !== undefined) return { kind: "set", targets, expr };
+		const [target] = targets;
+		if (target === undefined || targets.length > 1) {
 			throw new JinjaTemplateError("A block set needs one name", at);
 		}
 		const body = this.parseCaught(
 			STOP_ENDSET,
-			`the block set "${name}"`,
+			`the block set "${target.name}"`,
 			token,
 		);
-		return { kind: "setBlock", name, filters, body };
+		return { kind: "setBlock", target, filters, body };
 	}
 
 	private parseWith(token: StatementToken): Node {

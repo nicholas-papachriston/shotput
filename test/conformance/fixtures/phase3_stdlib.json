@@ -62,6 +62,42 @@
 			"name": "expr_python_dict_and_string_methods",
 			"template": "{% for k, v in obj.items() %}{{ k }}={{ v }};{% endfor %}|{{ obj.get('missing', 'fb') }}|{{ txt.strip().upper() }}|{% if txt.strip().startswith('he') and txt.strip().endswith('lo') %}sw_ew_ok{% endif %}",
 			"context": { "obj": { "x": 1, "y": 2 }, "txt": "  hello  " }
+		},
+		{
+			"name": "set_key_and_name",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set ns.a, c = 5, 6 %}{{ ns.a }}{{ c }}"
+		},
+		{
+			"name": "set_name_and_key",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set c, ns.a = 5, 6 %}{{ ns.a }}{{ c }}"
+		},
+		{
+			"name": "set_keys_swapped",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set ns.a, ns.b = ns.b, ns.a %}{{ ns.a }}{{ ns.b }}"
+		},
+		{
+			"name": "set_key_of_a_name_before_it",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set ns, ns.a = namespace(a=0), 3 %}{{ ns.a }}{{ ns.b }}"
+		},
+		{
+			"name": "set_keys_in_a_loop",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% for i in [1, 2] %}{% set ns.a, c = ns.a + i, i %}{% endfor %}{{ ns.a }}{{ c }}"
+		},
+		{
+			"name": "set_block_key",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set ns.t %}[{{ ns.a }}]x{% endset %}{{ ns.t }}"
+		},
+		{
+			"name": "set_block_key_with_filters",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set ns.t | trim | upper %} x {% endset %}{{ ns.t }}"
+		},
+		{
+			"name": "set_block_key_in_a_loop",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% for i in [1, 2] %}{% set ns.t %}{{ ns.t }}{{ loop.index }};{% endset %}{% endfor %}{{ ns.t }}"
+		},
+		{
+			"name": "set_block_key_keeps_the_namespace",
+			"template": "{% set ns = namespace(a=1, b=2) %}{% set ns.t %}{% set ns = namespace() %}x{% endset %}{{ ns.t }}{{ ns.a }}"
 		}
 	]
 }

@@ -63,10 +63,10 @@ export interface Parameter {
 	default?: Expression;
 }
 
-/** What a `set` tag sets */
+/** What a `set` tag sets. The name of a key is as it is written: `ns.key`. */
 export type SetTarget =
-	| { kind: "names"; names: string[] }
-	| { kind: "key"; owner: Expression; key: string };
+	| { kind: "name"; name: string }
+	| { kind: "key"; name: string; owner: Expression; key: string };
 
 export class ExpressionError extends Error {
 	/** Where in the text */
@@ -269,25 +269,35 @@ export class ExpressionReader {
 		return token.text;
 	}
 
-	/** Names with commas; brackets can stand around them. */
-	names(): string[] {
+	/** One or more with commas; brackets can stand around them. */
+	private targets<T>(read: () => T): T[] {
 		const hasBrackets = this.accept("(");
-		const names = [this.name()];
+		const targets = [read()];
 		while (this.accept(",")) {
 			if (this.is(")") || this.is("in") || this.is("=")) break;
-			names.push(this.name());
+			targets.push(read());
 		}
 		if (hasBrackets) this.expect(")");
-		return names;
+		return targets;
 	}
 
-	setTarget(): SetTarget {
-		if (!this.is(".", 1)) return { kind: "names", names: this.names() };
-		let owner = this.node({ kind: "name", name: this.name() }, []);
+	names(): string[] {
+		return this.targets(() => this.name());
+	}
+
+	setTargets(): SetTarget[] {
+		return this.targets(() => this.setTarget());
+	}
+
+	private setTarget(): SetTarget {
+		let name = this.name();
+		if (!this.is(".")) return { kind: "name", name };
+		let owner = this.node({ kind: "name", name }, []);
 		for (;;) {
 			this.expect(".");
 			const key = this.name();
-			if (!this.is(".")) return { kind: "key", owner, key };
+			name += `.${key}`;
+			if (!this.is(".")) return { kind: "key", name, owner, key };
 			const literal = this.node({ kind: "literal", value: key }, []);
 			owner = this.node({ kind: "key", target: owner, key: literal }, [
 				owner,
