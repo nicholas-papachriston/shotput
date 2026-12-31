@@ -285,11 +285,10 @@ it("only calls inside each other count for the limit", async () => {
 
 it("a template that looks like the key of another is compiled by itself", async () => {
 	write({ "part.j2": "P" });
-	const template = '{% include "part.j2" %}';
+	const template = "{% include 'part.j2' %}";
 	expect(await text(template)).toBe("P");
-	// The quotes are escaped here, so this include tag names no file.
 	const list = JSON.stringify([template, "part.j2", "P"]);
-	expect(await text(list)).toBe('["","part.j2","P"]');
+	expect(await text(list)).toBe('["P","part.j2","P"]');
 });
 
 describe("an error names the file and the line", () => {

@@ -27,15 +27,9 @@ import {
 import { quotedPath, readTemplateSources, singleKey } from "./sources";
 import { isBlockCall } from "./blockCalls";
 import { ExpressionError, ExpressionReader } from "./expression";
+import { applyFilter, hasFilter } from "./filters";
 import { type ModuleSource, parseImportTag } from "./imports";
-import {
-	JinjaValueError,
-	isTruthy,
-	itemsOf,
-	math,
-	strip,
-	textOf,
-} from "./values";
+import { applyTest, hasTest } from "./tests";
 
 export interface CompiledJinjaRenderer {
 	(ctx: Record<string, unknown>, held?: HeldOutput): string;
@@ -62,82 +56,6 @@ function evictOldestIfNeeded<K, V>(cache: Map<K, V>, cap: number): void {
 	if (cache.size >= cap) {
 		const firstKey = cache.keys().next().value;
 		if (firstKey !== undefined) cache.delete(firstKey);
-	}
-}
-
-type Filter = {
-	/** The names of the arguments after the value */
-	params: string[];
-	run: (value: unknown, ...args: unknown[]) => unknown;
-};
-
-const FILTERS = new Map<string, Filter>([
-	[
-		"trim",
-		{ params: ["chars"], run: (value, chars) => strip(textOf(value), chars) },
-	],
-	["upper", { params: [], run: (value) => textOf(value).toUpperCase() }],
-	["lower", { params: [], run: (value) => textOf(value).toLowerCase() }],
-	[
-		"default",
-		{
-			params: ["default_value", "boolean"],
-			run: (value, instead = "", boolean = false) =>
-				value === undefined || (isTruthy(boolean) && !isTruthy(value))
-					? instead
-					: value,
-		},
-	],
-	["length", { params: [], run: (value) => itemsOf(value).length }],
-]);
-
-/** The rest of a division. A missing value is no number and is refused. */
-const restOf = (value: unknown, by: unknown): unknown => math("%", value, by);
-
-const TESTS = new Map<string, Filter>([
-	[
-		"divisibleby",
-		{ params: ["num"], run: (value, by) => restOf(value, by) === 0 },
-	],
-	["defined", { params: [], run: (value) => value !== undefined }],
-	["undefined", { params: [], run: (value) => value === undefined }],
-	["odd", { params: [], run: (value) => restOf(value, 2) === 1 }],
-	["even", { params: [], run: (value) => restOf(value, 2) === 0 }],
-]);
-
-function applyFilter(
-	name: string,
-	value: unknown,
-	args: unknown[],
-	named: Record<string, unknown> = {},
-): unknown {
-	const filter = FILTERS.get(name);
-	if (!filter) return value;
-	const { params, run } = filter;
-	const all = [...args];
-	for (const [key, item] of Object.entries(named)) {
-		const place = params.indexOf(key);
-		if (place < args.length) {
-			throw new JinjaValueError(`"${name}" cannot take the argument "${key}"`);
-		}
-		all[place] = item;
-	}
-	checkCount(name, all, params);
-	return run(value, ...all);
-}
-
-function applyTest(name: string, value: unknown, args: unknown[]): boolean {
-	const test = TESTS.get(name);
-	if (!test) return false;
-	checkCount(name, args, test.params);
-	return test.run(value, ...args) === true;
-}
-
-function checkCount(name: string, args: unknown[], params: string[]): void {
-	if (args.length > params.length) {
-		throw new JinjaValueError(
-			`"${name}" takes at most ${params.length} arguments`,
-		);
 	}
 }
 
@@ -173,6 +91,12 @@ function stopBitForTag(tag: string): number {
 type StatementToken = Extract<TemplateToken, { type: "statement" }>;
 
 const BLOCK_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+/** `elif` has an expression and `endblock` can have the name of its block. */
+function checkStop({ tag, payload, at }: StatementToken): void {
+	if (tag === "elif" || tag === "endblock" || payload.trim() === "") return;
+	throw new JinjaTemplateError(`"${tag}" takes no text behind it`, at);
+}
 
 class Parser {
 	private readonly tokens: TemplateToken[];
@@ -265,13 +189,23 @@ class Parser {
 			case "from":
 			case "import":
 				return this.parseImport(token);
+			case "include":
+				throw new JinjaTemplateError(
+					'"include" needs the name of a file in quotes',
+					token.at,
+				);
 			default:
-				this.index++;
-				return undefined;
+				throw new JinjaTemplateError(
+					stopBitForTag(token.tag) === STOP_NONE
+						? `The tag "${token.tag}" does not exist`
+						: `"${token.tag}" has no tag here that it belongs to`,
+					token.at,
+				);
 		}
 	}
 
-	private parseNodes(stopMask: number): Node[] {
+	/** `open` is the tag that has to end. */
+	private parseNodes(stopMask: number, open?: StatementToken): Node[] {
 		this.lastStopTag = undefined;
 		this.lastStop = undefined;
 		this.depth++;
@@ -281,6 +215,7 @@ class Parser {
 			if (token === undefined) break;
 			if (token.type === "statement") {
 				if ((stopMask & stopBitForTag(token.tag)) !== 0) {
+					checkStop(token);
 					this.lastStopTag = token.tag;
 					this.lastStop = token;
 					this.index++;
@@ -294,6 +229,9 @@ class Parser {
 			this.index++;
 			if (token.type === "file") continue;
 			nodes.push(this.parsePrinted(token));
+		}
+		if (open !== undefined) {
+			throw new JinjaTemplateError(`"${open.tag}" does not end`, open.at);
 		}
 		this.depth--;
 		this.lastStopTag = undefined;
@@ -407,9 +345,13 @@ class Parser {
 	}
 
 	/** Parse a body whose text becomes a string for an expression or filter. */
-	private parseCaught(stopMask: number, block: string): Node[] {
+	private parseCaught(
+		stopMask: number,
+		block: string,
+		open: StatementToken,
+	): Node[] {
 		this.catching.push(block);
-		const nodes = this.parseNodes(stopMask);
+		const nodes = this.parseNodes(stopMask, open);
 		this.catching.pop();
 		return nodes;
 	}
@@ -421,11 +363,12 @@ class Parser {
 		for (let token: StatementToken | undefined = first; token !== undefined;) {
 			const { at, payload: text } = token;
 			const cond = this.read({ ...token, text }, (r) => r.values(false));
-			const body = this.parseNodes(STOP_ELIF | STOP_ELSE | STOP_ENDIF);
+			const body = this.parseNodes(STOP_ELIF | STOP_ELSE | STOP_ENDIF, first);
 			branches.push({ cond, at, body });
 			token = this.lastStopTag === "elif" ? this.lastStop : undefined;
 		}
-		if (this.lastStopTag === "else") elseBody = this.parseNodes(STOP_ENDIF);
+		if (this.lastStopTag === "else")
+			elseBody = this.parseNodes(STOP_ENDIF, first);
 		return { kind: "if", branches, elseBody };
 	}
 
@@ -439,10 +382,10 @@ class Parser {
 				: { targets, iterable };
 		});
 		const body = this.parseInLoop(true, () =>
-			this.parseNodes(STOP_ELSE | STOP_ENDFOR),
+			this.parseNodes(STOP_ELSE | STOP_ENDFOR, token),
 		);
 		const elseBody =
-			this.lastStopTag === "else" ? this.parseNodes(STOP_ENDFOR) : [];
+			this.lastStopTag === "else" ? this.parseNodes(STOP_ENDFOR, token) : [];
 		return { kind: "for", ...head, body, elseBody };
 	}
 
@@ -459,13 +402,17 @@ class Parser {
 		if (name === undefined || names.length > 1) {
 			throw new JinjaTemplateError("A block set needs one name", at);
 		}
-		const body = this.parseCaught(STOP_ENDSET, `the block set "${name}"`);
+		const body = this.parseCaught(
+			STOP_ENDSET,
+			`the block set "${name}"`,
+			token,
+		);
 		return { kind: "setBlock", name, filters, body };
 	}
 
 	private parseWith(token: StatementToken): Node {
 		const assignments = this.readTag(token, (r) => r.assignments());
-		const body = this.parseNodes(STOP_ENDWITH);
+		const body = this.parseNodes(STOP_ENDWITH, token);
 		return { kind: "with", assignments, body };
 	}
 
@@ -475,14 +422,14 @@ class Parser {
 			params: r.atEnd() ? [] : r.parameters(),
 		}));
 		const body = this.parseInLoop(false, () =>
-			this.parseCaught(STOP_ENDMACRO, `the macro "${name}"`),
+			this.parseCaught(STOP_ENDMACRO, `the macro "${name}"`, token),
 		);
 		return { kind: "macro", name, params, body };
 	}
 
 	private parseFilter(token: StatementToken): Node {
 		const filters = this.readTag(token, (r) => r.filterCalls());
-		const body = this.parseCaught(STOP_ENDFILTER, "a filter block");
+		const body = this.parseCaught(STOP_ENDFILTER, "a filter block", token);
 		return { kind: "filter", filters, body };
 	}
 
@@ -498,7 +445,7 @@ class Parser {
 			);
 		}
 		const body = this.parseInLoop(false, () =>
-			this.parseCaught(STOP_ENDCALL, "a call block"),
+			this.parseCaught(STOP_ENDCALL, "a call block", token),
 		);
 		const callerParams = params.map(({ name }) => name);
 		return { kind: "call", callee, callerParams, body };
@@ -558,8 +505,8 @@ function linkTemplate(chain: TemplateToken[][]): {
 function compileValid(chain: TemplateToken[][]): CompiledTemplate {
 	const { template, refusals, whole } = linkTemplate(chain);
 	const compiled = compileJinjaAstToAot(template, {
-		hasFilter: (name) => FILTERS.has(name),
-		hasTest: (name) => TESTS.has(name),
+		hasFilter,
+		hasTest,
 		applyFilter,
 		applyTest,
 	});
@@ -621,7 +568,7 @@ function compiledFor(
 	return compiled.render;
 }
 
-const READS_FILES = new Set(["extends", "from", "import"]);
+const READS_FILES = new Set(["extends", "from", "import", "include"]);
 
 function findFileTag(tokens: TemplateToken[]): Place | undefined {
 	for (const token of tokens) {
@@ -636,12 +583,11 @@ function findFileTag(tokens: TemplateToken[]): Place | undefined {
 export function getCompiledJinjaRenderer(
 	template: string,
 ): CompiledJinjaRenderer {
-	const mayReadFiles =
-		template.includes("extends") || template.includes("import");
+	const mayReadFiles = /extends|import|include/.test(template);
 	const at = mayReadFiles ? findFileTag(lexTemplate(template)) : undefined;
 	if (at !== undefined) {
 		throw new JinjaTemplateError(
-			"A template that is compiled before the run, or that a placeholder names, does not support extends/import. Use shotput().template(...).run().",
+			"A template that is compiled before the run, or that a placeholder names, does not support extends/import/include. Use shotput().template(...).run().",
 			at,
 		);
 	}

@@ -107,16 +107,23 @@ Shotput's native Jinja engine currently supports:
 - Imports: `{% import "forms.jinja" as forms %}`, `{% from "forms.jinja" import field as f %}`, both also `with context`
 - Expressions: the operators of Jinja2 in its order (`+ - * / // % **`, `~`, `== != < <= > >=`, `in`, `not in`, `and`, `or`, `not`, `a if b else c`), chains such as `1 < x < 5`, slices, lists, dicts and tuples
 - Functions: `range()`, `dict()`, `namespace()`, `cycler()`, `joiner()`
-- Filters: `trim`, `upper`, `lower`, `default`, `length`
-- Tests: `divisibleby`, `defined`, `undefined`, `odd`, `even`
+- Filters for text: `capitalize`, `center`, `escape` (`e`), `format`, `indent`, `lower`, `replace`, `safe`, `string`, `title`, `trim`, `truncate`, `upper`, `wordcount`
+- Filters for lists and dicts: `batch`, `dictsort`, `first`, `groupby`, `items`, `join`, `last`, `length` (`count`), `list`, `map`, `max`, `min`, `reject`, `rejectattr`, `reverse`, `select`, `selectattr`, `slice`, `sort`, `sum`, `unique`
+- Other filters: `abs`, `default` (`d`), `float`, `int`, `round`, `tojson`
+- Tests: `boolean`, `callable`, `defined`, `divisibleby`, `eq`, `even`, `false`, `float`, `ge`, `gt`, `in`, `integer`, `iterable`, `le`, `lower`, `lt`, `mapping`, `ne`, `none`, `number`, `odd`, `sameas`, `sequence`, `string`, `true`, `undefined`, `upper`, with the other names that Jinja2 has for them; also `startingwith` and `endingwith`
+- Methods of a text as in Python: `split`, `join`, `find`, `count`, `zfill`, `startswith`, `format` and others
+- Formats: `'%s has %d' % (name, n)`, `'{} has {:>5}'.format(name, n)`
 
 An expression follows the rules of Jinja2 for its values:
 
 - `+` adds numbers, or joins two texts or two lists. Use `~` to join a text and a number.
 - A name that is missing prints nothing, is false and has no items. To count with it or to call it is an error.
-- A filter or test that does not exist is an error, also in a branch that does not run.
+- A filter, test or tag that does not exist is an error, also in a branch that does not run. So is a tag without its end.
+- A filter reads its arguments by place or by name, as in Jinja2. An argument that it does not have is an error.
+- One operation makes a text or a list of at most 1,000,000 parts.
+- `{% set a.b = 1 %}` works only for an `a` that `namespace()` made. A template does not set keys on the data that it gets.
 - An object shows only its own keys. The names `constructor`, `prototype` and `__proto__` are never shown.
 
-These things differ from CPython Jinja2: `true` and `false` print in lower case, `none` prints nothing, `2.0` prints `2`, a list prints its items with commas, and a key of a missing value is missing too. The full list is in `test/conformance/expressions.test.ts`.
+These things differ from CPython Jinja2: `true` and `false` print in lower case, `none` prints nothing, `2.0` prints `2`, a list prints its items with commas, and a key of a missing value is missing too. No text is marked as safe, so `x|tojson|e` and `x|safe|e` are escaped. The filters `attr`, `filesizeformat`, `forceescape`, `pprint`, `random`, `striptags`, `urlencode`, `urlize`, `wordwrap` and `xmlattr`, the tests `escaped`, `filter` and `test`, and the formats `%r`, `%c`, `{!r}` and a width in `{ }` inside of `{ }` do not exist. The full list is in `test/conformance/expressions.test.ts`.
 
 Conformance coverage is validated against CPython Jinja2 using fixtures in `test/conformance/fixtures` and the Python renderer `test/conformance/jinja2_render.py`.

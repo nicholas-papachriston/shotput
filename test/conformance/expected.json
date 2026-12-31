@@ -127,5 +127,13 @@
   "phase2_inheritance:super_with_filter": "A[PA]Z",
   "phase2_inheritance:tag_in_a_string": "A{% block q %}Z",
   "phase2_inheritance:text_around_extends": "preApaZ",
-  "phase2_inheritance:two_blocks": "1A2B3"
+  "phase2_inheritance:two_blocks": "1A2B3",
+  "phase3_stdlib:expr_python_dict_and_string_methods": "x=1;y=2;|fb|HELLO|sw_ew_ok",
+  "phase3_stdlib:expr_tilde_ternary_in_slice": "hi ada|yes|in_ok|b,c|d,c,b,a|sho",
+  "phase3_stdlib:filters_batch_slice_groupby_dictsort": "[1,2][3,0]|dev=2;ops=1;|a:2;z:1;",
+  "phase3_stdlib:filters_join_sort_unique_reverse": "1,2,3|3,2,1|a-b-c|213|3:2",
+  "phase3_stdlib:filters_map_select_reject_sum": "ada,bob,cat|ada,cat|bob|35",
+  "phase3_stdlib:filters_numeric_and_truncate_indent": "7|3.14|2:9|43|abcdefghijklmnop|a\n  b\n  c",
+  "phase3_stdlib:filters_string_ops": "Hello world|Hello World|hello jinja|2|&lt;b&gt;a&amp;b&lt;/b&gt;",
+  "phase3_stdlib:tests_extended": "all_ok"
 }
