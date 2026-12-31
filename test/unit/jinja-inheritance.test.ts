@@ -364,11 +364,11 @@ describe("an error names the file and the line", () => {
 		[child("endless.j2", ""), 'endless.j2:2: The block "a" calls itself'],
 		[
 			child("base.j2", block("\n\n{{ 1 +* 2 }}")),
-			"template:3: This expression cannot be read: 1 +* 2",
+			'template:3: A value is missing before "*"',
 		],
 		[
 			child("base.j2", "\n{% set bad-name = 1 %}"),
-			"template:2: Invalid Jinja identifier: bad-name",
+			'template:2: "-" cannot stand here',
 		],
 	])("%s", async (template, message) => {
 		expect(await failure(template)).toBe(message);
@@ -511,11 +511,6 @@ describe("on purpose not as CPython", () => {
 		write({ "line.j2": `${block("a")}\n` });
 		expect(await text(`${block("x")}{% include 'line.j2' %}|`)).toBe("xa\n|");
 	});
-});
-
-it("a template with only block tags keeps the way to the interpreter", async () => {
-	const template = `{% set v = 1 %}{% for i in [1, 2] %}${block("{{ v }}{{ i }}")}{% block b scoped %}{{ i }}{% endblock %}{% endfor %}{{ 1 +* 2 }}`;
-	expect(await text(template)).toBe("1112");
 });
 
 it("a template that is compiled first has blocks, but no other files", async () => {

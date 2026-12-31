@@ -105,7 +105,18 @@ Shotput's native Jinja engine currently supports:
 - Includes: `{% include "path/to/partial.jinja" %}`
 - Inheritance: `{% extends "base.jinja" %}`, `{% block name %}` (also `scoped` and `required`), `super()`, `super.super()`, `self.name()`
 - Imports: `{% import "forms.jinja" as forms %}`, `{% from "forms.jinja" import field as f %}`, both also `with context`
+- Expressions: the operators of Jinja2 in its order (`+ - * / // % **`, `~`, `== != < <= > >=`, `in`, `not in`, `and`, `or`, `not`, `a if b else c`), chains such as `1 < x < 5`, slices, lists, dicts and tuples
+- Functions: `range()`, `dict()`, `namespace()`, `cycler()`, `joiner()`
 - Filters: `trim`, `upper`, `lower`, `default`, `length`
 - Tests: `divisibleby`, `defined`, `undefined`, `odd`, `even`
+
+An expression follows the rules of Jinja2 for its values:
+
+- `+` adds numbers, or joins two texts or two lists. Use `~` to join a text and a number.
+- A name that is missing prints nothing, is false and has no items. To count with it or to call it is an error.
+- A filter or test that does not exist is an error, also in a branch that does not run.
+- An object shows only its own keys. The names `constructor`, `prototype` and `__proto__` are never shown.
+
+These things differ from CPython Jinja2: `true` and `false` print in lower case, `none` prints nothing, `2.0` prints `2`, a list prints its items with commas, and a key of a missing value is missing too. The full list is in `test/conformance/expressions.test.ts`.
 
 Conformance coverage is validated against CPython Jinja2 using fixtures in `test/conformance/fixtures` and the Python renderer `test/conformance/jinja2_render.py`.

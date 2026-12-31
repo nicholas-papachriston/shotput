@@ -206,13 +206,10 @@ describe("an error names the file and the line", () => {
 			"{% import 'up.j2' as u %}",
 			"base.j2:1: A file must not insert itself: template -> up.j2 -> base.j2 -> up.j2",
 		],
-		[
-			"{% import 'bad.j2' as b %}",
-			"bad.j2:2: This expression cannot be read: 1 +* 2",
-		],
+		["{% import 'bad.j2' as b %}", 'bad.j2:2: A value is missing before "*"'],
 		[
 			"{% import 'm.j2' as m %}{{ m }}",
-			'"m.j2" is imported, so it has names but no text',
+			'template:1: "m.j2" is imported, so it has names but no text',
 		],
 	])("%s", async (template, message) => {
 		const context = { x: 1 };
@@ -235,8 +232,8 @@ describe("a module as a value", () => {
 	it("has only the names that the file set", async () => {
 		write({ "p.j2": "{% set _p = 1 %}{% set k = 'K' %}" });
 		const template =
-			"{% import 'p.j2' as p %}[{{ p._p }}{{ p.toString }}{{ p['constructor'] }}{{ p.k }}{{ p['k'] }}]";
-		expect(await text(template)).toBe("[KK]");
+			"{% import 'p.j2' as p %}[{{ p._p }}{{ p.toString }}{{ p[c] }}{{ p.k }}{{ p['k'] }}]";
+		expect(await text(template, { c: "constructor" })).toBe("[KK]");
 	});
 
 	it("a name that is set to nothing can be imported", async () => {
